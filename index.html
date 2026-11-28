@@ -3346,6 +3346,79 @@ function wxUpdate(dt) {
     }
   } catch (e) { if (!WX.err) { WX.err = 1; console.warn('[wx]', e); } }
 }
+// =====================================================================================
+// PURE WINDOW — 업로드된 창문 셰이더(createPureWindowMaterial) 이식본
+//   방 레이-박스(블라인드·천장 램프·깊이 페이드) + 프레넬 하늘/지면/태양 반사 + 유리 굴곡 + 유리 틴트 + 창틀 AO
+//   일반 건물 외벽(NM_WALL) 과 랜드마크 타워(LDM) 가 같은 코드를 쓴다.  튜닝: 아래 #define 값
+// =====================================================================================
+const PW_CORE = `
+#define PW_TINT vec3(0.81, 0.88, 0.92)   // uGlassTint  #cfe0eb
+#define PW_WAVE 0.008                    // uWaviness
+#define PW_FPOW 4.5                      // uFresnelPower
+float pwH(vec2 p){ p = fract(p * vec2(123.34, 456.21)); p += dot(p, p + 45.32); return fract(p.x * p.y); }
+// 바깥 반사: 지평선→하늘 그라데이션 + 지면 + 태양 (sampleReflection 이식). hz=안개/지평선색, hzK=지평선색 반영 비율
+vec3 pwSky(vec3 R, vec3 hz, float hzK, vec3 sunD, float day, float oc){
+  float night = 1.0 - day;
+  float up = clamp(R.y * 0.5 + 0.5, 0.0, 1.0);
+  vec3 horizon = mix(mix(vec3(0.68, 0.78, 0.88), vec3(0.08, 0.11, 0.18), night), hz, hzK);
+  vec3 zenith = mix(vec3(0.29, 0.52, 0.77), vec3(0.03, 0.05, 0.10), night);
+  zenith = mix(zenith, horizon * 0.92, oc * 0.8);
+  vec3 sky = mix(horizon, zenith, pow(clamp(R.y, 0.0, 1.0), 0.6));
+  vec3 gnd = vec3(0.17, 0.18, 0.19) * mix(0.30, 1.0, day);
+  vec3 col = mix(gnd, sky, smoothstep(0.46, 0.54, up));
+  float sun = pow(max(dot(R, sunD), 0.0), 48.0);
+  return col + vec3(1.0, 0.96, 0.88) * sun * day * (1.0 - oc) * 1.4;
+}
+// 멀리서(방이 픽셀보다 작을 때) 쓰는 실내 평균색
+vec3 pwInteriorAvg(float lit, vec3 lc, float night, float gk, float oc){
+  float lt = lit * gk;
+  float amb = mix(0.18, 0.05, night) * (1.0 - 0.35 * oc);
+  float litP = mix(0.30, 1.50, night) * lt;
+  return vec3(0.52 * 0.62) * (amb + lc * litP) * 0.85 + lc * lt * mix(0.4, 2.2, night) * 0.12;
+}
+// 방 안쪽: uv = 창 한 칸(0..1), d = 탄젠트 공간 시선(z>0 = 방 안쪽), pane = 창 크기(m)
+vec3 pwInterior(vec2 uv, vec2 cid, vec3 d, vec2 pane, float lit, vec3 lc, float blindOn, float night, float gk, float oc){
+  float lt = lit * gk;
+  float bh = pwH(cid + 41.7) * 0.55 * blindOn;                       // 블라인드 내려온 높이
+  if (uv.y > 1.0 - bh) {
+    float slat = 0.86 + 0.14 * sin(uv.y * pane.y * 40.0);
+    return mix(vec3(0.14, 0.15, 0.17), lc * 0.55, lt * (0.35 + 0.65 * night)) * slat;
+  }
+  float RD = 3.0 + 3.2 * pwH(cid + 2.3);                             // 방 깊이(m)
+  vec3 r = vec3(d.x / pane.x, d.y / pane.y, max(d.z, 0.05) / RD);   // 창 한 칸 단위 좌표로 환산한 레이
+  float rx = abs(r.x) < 1e-4 ? 1e-4 : r.x;
+  float ry = abs(r.y) < 1e-4 ? 1e-4 : r.y;
+  float rz = max(r.z, 1e-4);
+  float tX = (rx > 0.0 ? (1.0 - uv.x) : -uv.x) / rx;
+  float tY = (ry > 0.0 ? (1.0 - uv.y) : -uv.y) / ry;
+  float tZ = 1.0 / rz;
+  float t = min(min(tX, tY), tZ);
+  vec3 hit = vec3(uv, 0.0) + r * t;
+  float depthFade = clamp(1.0 - hit.z / 1.35, 0.25, 1.0);
+  vec3 wall = vec3(0.52);
+  float lamp = 0.0;
+  if (t == tZ) {
+    wall = vec3(0.48 + 0.2 * pwH(cid + 5.3));                        // 뒷벽
+  } else if (t == tY) {
+    if (ry > 0.0) {                                                  // 천장 + 램프
+      wall = vec3(0.75);
+      lamp = step(0.28, hit.x) * step(hit.x, 0.72) * step(0.25, hit.z) * step(hit.z, 0.75);
+    } else {
+      wall = vec3(0.30, 0.28, 0.26);                                 // 바닥
+    }
+  }
+  float amb = mix(0.18, 0.05, night) * (1.0 - 0.35 * oc);
+  float litP = mix(0.30, 1.50, night) * lt;
+  vec3 col = wall * (amb + lc * litP) * depthFade;
+  col += lc * lamp * lt * mix(0.4, 2.2, night);
+  return col;
+}
+// 프레넬 합성: 실내(틴트) ↔ 외부 반사
+vec3 pwCompose(vec3 inter, vec3 refl, float ndv, float f0, vec3 tint){
+  float F = f0 + (1.0 - f0) * pow(1.0 - ndv, PW_FPOW);
+  return mix(inter * tint, refl * mix(vec3(1.0), tint, 0.35), F);
+}
+`;
 const NM_WALL = { U: null, FC: null, FCOL: null };
 function nmWallInit() {
   if (NM_WALL.U) return;
@@ -3357,6 +3430,7 @@ function nmWallInit() {
 uniform float uWinQ; uniform float uWinGlow; uniform float uWinFar; uniform float uTime;
 uniform sampler2D tCor; uniform vec3 uCorC;
 float vfxWin = 0.0;
+${PW_CORE}
 // ---- 파사드 전역 상태 (색상 단계에서 계산 → 러프니스/노멀 단계에서 사용) ----
 vec3 gWN = vec3(0.0, 0.0, 1.0), gDN = vec3(0.0);
 float gUse = 0.0, gRough = -1.0, gMetal = -1.0;
@@ -3399,7 +3473,7 @@ void glassLod(float u, float yy, float seed, float dk, vec3 skyC, out vec3 gc, o
   float vis = vx * vy, frm = clamp(1.0 - vis - sp, 0.0, 1.0);
   float hv = h21(vec2(ci, fi) + seed * 13.0), hl = h21(vec2(ci, fi) + seed * 7.0 + 3.1), hf = h21(vec2(fi, 17.0) + seed * 5.0);
   float aP = axA * ayA, vr = (hv - 0.5) * aP, vf = (hf - 0.5) * ayA;
-  vec3 glassC = (gGC * 0.8 + skyC * 0.34 * (1.0 + 1.2 * vr) * (0.85 + 0.3 * smoothstep(0.0, 1.0, fract(yy / FH)))) * (1.0 + 0.30 * vf);   // v44b: 투명한 유리색 + 하늘/주변 반사색(패널별 편차)
+  vec3 glassC = (gGC * 0.35 + vec3(0.03) + skyC * 0.22 * (1.0 + 1.2 * vr) * (0.85 + 0.3 * smoothstep(0.0, 1.0, fract(yy / FH)))) * (1.0 + 0.30 * vf) * PW_TINT;   // PURE WINDOW 평균 톤   // v44b: 투명한 유리색 + 하늘/주변 반사색(패널별 편차)
   vec3 spanC = gWC * 0.9 * (1.0 + 0.30 * vf);
   vec3 frameC = gAC * 1.05;
   gc = (vis * glassC + sp * spanC + frm * frameC) * dk;
@@ -3613,6 +3687,33 @@ vec3 wxGlass(vec3 wn, vec3 vv, vec3 T3, vec2 uv, vec2 pane, float bayW, vec2 pid
     inter = mix(imAvg, wxRoom(uv, d, pane, bayW, pid, lit, lc, lamp, dayAmb, blindK, ground), roomK);
   }
   return inter * vec3(0.92, 0.97, 0.98);
+}
+// ================= PURE WINDOW: 일반 건물 창 한 칸 (wxGlass + glassMirror + 프레넬 대체) =================
+vec3 pwGlass(vec3 wn, vec3 vv, vec3 T3, vec2 uv, vec2 pane, vec2 cid, float lit, vec3 lc, float blindOn, float cdist, float w, float f0, vec3 gcol, vec3 hz, vec3 sunD) {
+  bool lite = uWxQ < 0.72;
+  float day = clamp(uWxDay, 0.0, 1.0), night = 1.0 - day;
+  float gk = clamp(uWinGlow / 1.15, 0.0, 1.0);                       // 야간 1 / 노을 0.39 / 흐림 0.1 / 낮 0
+  float fine = 1.0 - smoothstep(0.03, 0.10, w);                      // 창 한 칸이 픽셀보다 충분히 클 때만 디테일
+  vec3 tint = mix(PW_TINT, gcol / max(max(gcol.r, gcol.g), max(gcol.b, 0.02)), 0.25);
+  vec3 Tn = T3 / max(length(T3), 1e-4), Bn = cross(wn, Tn);
+  vec3 gN = wn;
+  float wv = PW_WAVE * (1.0 - smoothstep(25.0, 110.0, cdist)) * fine;
+  if (wv > 0.0) {
+    float wX = sin(uv.x * 6.2831 + pwH(cid + 3.1) * 6.28) * wv;
+    float wY = cos(uv.y * 6.2831 + pwH(cid + 9.4) * 6.28) * wv;
+    gN = normalize(wn + Tn * wX + Bn * wY);
+  }
+  vec3 d = vec3(dot(vv, Tn), vv.y, dot(vv, -wn));
+  d = normalize(vec3(d.xy, max(d.z, 0.05)));
+  vec3 inter = pwInteriorAvg(lit, lc, night, gk, uWxOc);
+  float roomK = (1.0 - smoothstep(lite ? 22.0 : 70.0, lite ? 55.0 : 180.0, cdist)) * fine;
+  if (roomK > 0.01) inter = mix(inter, pwInterior(uv, cid, d, pane, lit, lc, blindOn, night, gk, uWxOc), roomK);
+  float ndv = clamp(dot(gN, -vv), 0.0, 1.0);
+  vec3 refl = pwSky(reflect(vv, gN), hz, 0.35, sunD, day, uWxOc);
+  vec3 col = pwCompose(inter, refl, ndv, f0, tint);
+  float e = min(min(uv.x, 1.0 - uv.x), min(uv.y, 1.0 - uv.y));
+  col *= mix(1.0, mix(0.65, 1.0, smoothstep(0.0, 0.05, e)), fine);   // 창틀 테두리 미세 그림자
+  return col;
 }
 // v25: 햇빛 받는 면은 따뜻한 황금빛, 그늘 면은 차가운 청회색 — 알베도 쪽 미세 보정(조명/노출/안개는 건드리지 않는다). sunF = dot(태양 방향, 벽 법선)
 vec3 nmSunTint(float sunF, float k){
@@ -4127,14 +4228,9 @@ void shopCell(float u, float y, float w, float gH, float SW, out float h, out ve
 #ifndef GBUF
     if (gls > 0.01) {
       vec2 pane_ = ground ? vec2(max(SW - 0.8, 1.0), 2.4) : (pFam < 0.5 ? vec2(max(pBW - 0.11, 0.5), max(pFH - pSill, 0.5)) : vec2(pWW, pWH));
-      float bay_ = ground ? SW : pBW;
-      vec3 gE_ = wxGlass(wn, vv, T3, uvW, pane_, bay_, cellId + seed * 1.37, lit, lc, blind, cdist, w, ground ? 1.0 : 0.0);
-      vec3 Rg_ = reflect(vv, wn); float ndv_ = clamp(dot(wn, -vv), 0.0, 1.0);
-      vec3 mir_ = glassMirror(Rg_, cellId + seed * 1.37, seed, pFam, fogColor, Lw, clamp(uWxDay, 0.0, 1.0), uWxOc, uTime);
-      mir_ *= mix(vec3(1.0), gGC / max(max(gGC.r, gGC.g), max(gGC.b, 0.02)), 0.45);          // 유리 색조가 반사에 살짝 물들게
-      float Fm_ = (pFam < 0.5 ? mix(0.42, 1.0, pow(1.0 - ndv_, 3.0)) : mix(0.12, 1.0, pow(1.0 - ndv_, 4.0))) * (ground ? 0.5 : 1.0);
-      Fm_ *= mix(1.0, 0.45, lit * (1.0 - clamp(uWxDay, 0.0, 1.0)));                          // 밤에 켜진 창은 실내 불빛이 우세
-      emi += mix(gE_, mir_, Fm_) * gls * uWinQ;
+      // PURE WINDOW: 방 레이-박스 + 프레넬 하늘 반사 (office 0.10 / apartment 0.08 / 상가 0.06)
+      vec3 gE_ = pwGlass(wn, vv, T3, uvW, pane_, cellId + seed * 1.37, lit, lc, ground ? 0.0 : 1.0, cdist, w, ground ? 0.06 : (pFam < 0.5 ? 0.10 : 0.08), gGC, fogColor, Lw);
+      emi += gE_ * gls * uWinQ;
     }
 #endif
     {   // v25: 구멍창 안쪽 AO — 상단(린텔 그림자)·좌우 측벽 쪽을 어둡게, 하단(창턱)은 그대로. wxGlass 는 그대로 두고 결과 방출광에만 곱한다
@@ -6976,6 +7072,74 @@ function ldmTexOf(cvs, rx, ry, srgb) {
   if (srgb && THREE.sRGBEncoding) t.encoding = THREE.sRGBEncoding;
   return t;
 }
+LDM.pwDay = { value: 1 }; LDM.pwOc = { value: 0 }; LDM.pwGk = { value: 0 };
+// PURE WINDOW: 랜드마크 'facade' 재질의 창 개구부(캔버스 텍스처의 유리 영역)를 업로드된 창문 셰이더로 덮어쓴다. 프레임/스팬드럴/멀리언은 기존 텍스처 유지.
+function ldmPwPatch(m, c) {
+  const U = {
+    uPwGrid: { value: new THREE.Vector2(c.nx, c.ny) },
+    uPwOpen: { value: new THREE.Vector4(c.mx, c.mb + c.sp, 1 - c.mx - (c.finRight ? c.mull : 0), 1 - c.mt) },
+    uPwPane: { value: new THREE.Vector2(c.bay * (1 - 2 * c.mx), c.fh * (1 - c.mt - c.mb - c.sp)) },
+    uPwLitC: { value: c.lit }
+  };
+  const decl = `uniform vec2 uPwGrid; uniform vec4 uPwOpen; uniform vec2 uPwPane; uniform float uPwLitC, uPwDay, uPwOc, uPwGk; uniform vec3 uPwHz;\n` + PW_CORE;
+  const body = `
+  {
+    vec2 pwT = vUv * uPwGrid, pwC = floor(pwT), pwF = fract(pwT);
+    vec2 pwFw = fwidth(pwT);
+    float pwFoot = max(pwFw.x, pwFw.y), pwAA = max(pwFoot * 0.8, 0.004);
+    vec2 pwLo = uPwOpen.xy, pwHi = uPwOpen.zw;
+    float pwM = smoothstep(pwLo.x - pwAA, pwLo.x + pwAA, pwF.x) * (1.0 - smoothstep(pwHi.x - pwAA, pwHi.x + pwAA, pwF.x))
+              * smoothstep(pwLo.y - pwAA, pwLo.y + pwAA, pwF.y) * (1.0 - smoothstep(pwHi.y - pwAA, pwHi.y + pwAA, pwF.y));
+    if (pwM > 0.002) {
+      float pwDay = clamp(uPwDay, 0.0, 1.0), pwNight = 1.0 - pwDay;
+      float pwFine = 1.0 - smoothstep(0.06, 0.30, pwFoot);
+      vec2 pwW = clamp((pwF - pwLo) / (pwHi - pwLo), 0.0, 1.0);
+      vec3 pwN = normalize(normal);
+      vec3 pwP = -vViewPosition;
+      vec3 pwDp1 = dFdx(pwP), pwDp2 = dFdy(pwP); vec2 pwDu1 = dFdx(pwT), pwDu2 = dFdy(pwT);
+      vec3 pwP2 = cross(pwDp2, pwN), pwP1 = cross(pwN, pwDp1);
+      vec3 pwTT = pwP2 * pwDu1.x + pwP1 * pwDu2.x, pwBB = pwP2 * pwDu1.y + pwP1 * pwDu2.y;
+      float pwInv = inversesqrt(max(dot(pwTT, pwTT), dot(pwBB, pwBB)) + 1e-8);
+      pwTT *= pwInv; pwBB *= pwInv;
+      vec3 pwInto = -normalize(vViewPosition);
+      vec3 pwGN = pwN;
+      float pwWv = PW_WAVE * pwFine;
+      if (pwWv > 0.0) {
+        pwGN = normalize(pwN + pwTT * sin(pwW.x * 6.2831 + pwH(pwC + 3.1) * 6.28) * pwWv + pwBB * cos(pwW.y * 6.2831 + pwH(pwC + 9.4) * 6.28) * pwWv);
+      }
+      vec3 pwD = vec3(dot(pwInto, pwTT), dot(pwInto, pwBB), dot(pwInto, -pwN));
+      pwD = normalize(vec3(pwD.xy, max(pwD.z, 0.05)));
+      float pwLit = step(pwH(pwC + 91.7), uPwLitC);
+      vec3 pwLc = mix(vec3(1.0, 0.78, 0.46), vec3(0.78, 0.9, 1.0), step(0.7, pwH(pwC + 9.2)));
+      vec3 pwIn = pwInteriorAvg(pwLit, pwLc, pwNight, uPwGk, uPwOc);
+      if (pwFine > 0.01) pwIn = mix(pwIn, pwInterior(pwW, pwC, pwD, uPwPane, pwLit, pwLc, 1.0, pwNight, uPwGk, uPwOc), pwFine);
+#if NUM_DIR_LIGHTS > 0
+      vec3 pwSun = normalize(inverseTransformDirection(directionalLights[0].direction, viewMatrix));
+#else
+      vec3 pwSun = normalize(vec3(0.4, 0.8, 0.3));
+#endif
+      vec3 pwRw = inverseTransformDirection(reflect(pwInto, pwGN), viewMatrix);
+      vec3 pwRefl = pwSky(pwRw, uPwHz, 0.55, pwSun, pwDay, uPwOc);
+      float pwNdv = clamp(dot(pwGN, -pwInto), 0.0, 1.0);
+      vec3 pwCol = pwCompose(pwIn, pwRefl, pwNdv, 0.10, PW_TINT);
+      float pwE = min(min(pwW.x, 1.0 - pwW.x), min(pwW.y, 1.0 - pwW.y));
+      pwCol *= mix(1.0, mix(0.65, 1.0, smoothstep(0.0, 0.05, pwE)), pwFine);
+      diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.012, 0.016, 0.020), pwM);
+      totalEmissiveRadiance = totalEmissiveRadiance * (1.0 - pwM) + pwCol * pwM;
+      roughnessFactor = mix(roughnessFactor, 0.85, pwM);
+      metalnessFactor = mix(metalnessFactor, 0.0, pwM);
+    }
+  }`;
+  m.extensions = Object.assign({}, m.extensions, { derivatives: true });
+  m.onBeforeCompile = (sh) => {
+    Object.assign(sh.uniforms, U, { uPwDay: LDM.pwDay, uPwOc: LDM.pwOc, uPwGk: LDM.pwGk, uPwHz: LDM.skyH });
+    sh.fragmentShader = sh.fragmentShader
+      .replace('#include <common>', '#include <common>\n' + decl)
+      .replace('#include <emissivemap_fragment>', '#include <emissivemap_fragment>\n' + body);
+  };
+  m.customProgramCacheKey = () => 'ldmPureWindow1';
+  m.needsUpdate = true;
+}
 LDM.facadeMats = [];
 function ldmMat(src, t, gy, yaw) {
   const nm = src.name || 'wall', ck = t.key + ':' + nm; let m = LDM.mats.get(ck); if (m) return m;
@@ -6983,7 +7147,7 @@ function ldmMat(src, t, gy, yaw) {
   if (nm === 'facade') {
     const [cv, ev, rv] = ldmMakeTex(c, 1024), rx = 1 / (c.nx * c.bay), ry = 1 / (c.ny * c.fh);
     m = new THREE.MeshStandardMaterial({ map: ldmTexOf(cv, rx, ry, true), emissive: new THREE.Color(0xffffff), emissiveMap: ldmTexOf(ev, rx, ry, true), emissiveIntensity: 0, roughnessMap: ldmTexOf(rv, rx, ry, false), metalnessMap: ldmTexOf(rv, rx, ry, false), roughness: 1, metalness: 1, envMapIntensity: 1.3, side: THREE.FrontSide });
-    LDM.facadeMats.push(m);
+    LDM.facadeMats.push(m); ldmPwPatch(m, c);
   } else {
     m = new THREE.MeshStandardMaterial({ map: ldmTexOf(ldmWallTex(c.wall), 1 / 4.8, 1 / 2.4, true), color: nm === 'crown' ? new THREE.Color(0x555a60) : new THREE.Color(0xffffff), roughness: 0.85, metalness: 0.0, side: THREE.FrontSide });
   }
@@ -7006,6 +7170,7 @@ async function ldmPreload() {
 function ldmTick() {
   const w = currentWeatherMode;
   LDM.lit.value = w === 'night' ? 1 : (w === 'sunset' ? 0.45 : (w === 'cloudy' ? 0.2 : 0));
+  LDM.pwDay.value = w === 'night' ? 0 : (w === 'sunset' ? 0.4 : 1); LDM.pwOc.value = w === 'cloudy' ? 1 : 0; LDM.pwGk.value = w === 'night' ? 1 : (w === 'sunset' ? 0.39 : (w === 'cloudy' ? 0.1 : 0));   // PURE WINDOW 유니폼
   for (const fm of LDM.facadeMats) fm.emissiveIntensity = LDM.lit.value * 1.3;   // 야간/노을 창문 불빛
   // 유리·금속 외장이 비추는 하늘색(천정/지평선) — 시간대·날씨 연동
   if (w === 'night') { LDM.skyT.value.set(0.02, 0.03, 0.07); LDM.skyH.value.set(0.06, 0.08, 0.14); }
