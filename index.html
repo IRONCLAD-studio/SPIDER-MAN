@@ -3352,7 +3352,7 @@ function wxUpdate(dt) {
 //   일반 건물 외벽(NM_WALL) 과 랜드마크 타워(LDM) 가 같은 코드를 쓴다.  튜닝: 아래 #define 값
 // =====================================================================================
 const PW_CORE = `
-#define PW_TINT vec3(0.81, 0.88, 0.92)   // uGlassTint  #cfe0eb
+#define PW_TINT vec3(1.0)   // 유리 틴트 제거(무색)
 #define PW_WAVE 0.008                    // uWaviness
 #define PW_FPOW 4.5                      // uFresnelPower
 float pwH(vec2 p){ p = fract(p * vec2(123.34, 456.21)); p += dot(p, p + 45.32); return fract(p.x * p.y); }
@@ -3419,6 +3419,36 @@ vec3 pwCompose(vec3 inter, vec3 refl, float ndv, float f0, vec3 tint){
   return mix(inter * tint, refl * mix(vec3(1.0), tint, 0.35), F);
 }
 `;
+// ---- PURE WINDOW 반사 프로브 (참고 CityReflectionProbe 이식) ----------------------------------------
+// 카메라 위치에서 큐브맵 1개를 찍어 모든 유리가 공유한다 → 옆 건물·하늘이 실제로 비친다.
+// 한 프레임에 한 면씩만 렌더(6프레임에 1세트) + 2장 핑퐁(찍는 중인 텍스처를 읽는 피드백 루프 방지).
+// 콘솔: PW_PROBE.enabled=false 로 끔 / PW_PROBE.gap=프레임 간격(클수록 가벼움) / PW_PROBE.res 는 최초 생성 시 결정
+const PW_PROBE = { tex: { value: null }, on: { value: 0 }, enabled: true, rt: [null, null], cc: null, face: 0, wait: 0, cur: 0, gap: 40, pos: null };
+window.PW_PROBE = PW_PROBE;
+function pwProbeUpdate() {
+  const P = PW_PROBE;
+  if (!P.enabled) { P.on.value = 0; return; }
+  if (typeof player === 'undefined' || !player || typeof renderer === 'undefined' || !renderer || typeof scene === 'undefined' || !scene || typeof camera === 'undefined' || !camera) return;
+  if (!P.cc) {
+    const mob = typeof GFX_MOBILE !== 'undefined' && GFX_MOBILE, res = mob ? 64 : 128;
+    P.gap = mob ? 120 : 40; P.pos = new THREE.Vector3();
+    for (let i = 0; i < 2; i++) P.rt[i] = new THREE.WebGLCubeRenderTarget(res, { generateMipmaps: true, minFilter: THREE.LinearMipmapLinearFilter });
+    P.cc = new THREE.CubeCamera(2, 2600, P.rt[0]);
+  }
+  if (P.wait > 0) { P.wait--; return; }
+  const cap = 1 - P.cur, rt = P.rt[cap];                 // 지금 샘플링 중이 아닌 쪽에 촬영
+  if (P.face === 0) P.pos.copy(camera.position);          // 한 세트의 6면은 같은 위치에서 찍는다
+  P.cc.position.copy(P.pos); P.cc.updateMatrixWorld(true);
+  const hide = [], cand = [typeof spideyGroup !== 'undefined' ? spideyGroup : null, typeof targetMarker !== 'undefined' ? targetMarker : null,
+    typeof webMesh !== 'undefined' ? webMesh : null, typeof webMeshL !== 'undefined' ? webMeshL : null,
+    typeof speedLinesGroup !== 'undefined' ? speedLinesGroup : null, typeof WGL !== 'undefined' ? WGL.mesh : null];
+  for (const o of cand) if (o && o.visible) { hide.push(o); o.visible = false; }
+  const sa = renderer.shadowMap.autoUpdate, prev = renderer.getRenderTarget();
+  renderer.shadowMap.autoUpdate = false;
+  try { renderer.setRenderTarget(rt, P.face); renderer.render(scene, P.cc.children[P.face]); }
+  finally { renderer.setRenderTarget(prev); renderer.shadowMap.autoUpdate = sa; for (const o of hide) o.visible = true; }
+  if (++P.face >= 6) { P.face = 0; P.cur = cap; P.tex.value = rt.texture; P.on.value = 1; P.wait = P.gap; }
+}
 const NM_WALL = { U: null, FC: null, FCOL: null };
 function nmWallInit() {
   if (NM_WALL.U) return;
@@ -3473,7 +3503,7 @@ void glassLod(float u, float yy, float seed, float dk, vec3 skyC, out vec3 gc, o
   float vis = vx * vy, frm = clamp(1.0 - vis - sp, 0.0, 1.0);
   float hv = h21(vec2(ci, fi) + seed * 13.0), hl = h21(vec2(ci, fi) + seed * 7.0 + 3.1), hf = h21(vec2(fi, 17.0) + seed * 5.0);
   float aP = axA * ayA, vr = (hv - 0.5) * aP, vf = (hf - 0.5) * ayA;
-  vec3 glassC = (gGC * 0.35 + vec3(0.03) + skyC * 0.22 * (1.0 + 1.2 * vr) * (0.85 + 0.3 * smoothstep(0.0, 1.0, fract(yy / FH)))) * (1.0 + 0.30 * vf) * PW_TINT;   // PURE WINDOW 평균 톤   // v44b: 투명한 유리색 + 하늘/주변 반사색(패널별 편차)
+  vec3 glassC = (vec3(dot(gGC, vec3(0.3333)) * 0.35) + vec3(0.03) + skyC * 0.22 * (1.0 + 1.2 * vr) * (0.85 + 0.3 * smoothstep(0.0, 1.0, fract(yy / FH)))) * (1.0 + 0.30 * vf) * PW_TINT;   // PURE WINDOW 평균 톤   // v44b: 투명한 유리색 + 하늘/주변 반사색(패널별 편차)
   vec3 spanC = gWC * 0.9 * (1.0 + 0.30 * vf);
   vec3 frameC = gAC * 1.05;
   gc = (vis * glassC + sp * spanC + frm * frameC) * dk;
@@ -3689,12 +3719,15 @@ vec3 wxGlass(vec3 wn, vec3 vv, vec3 T3, vec2 uv, vec2 pane, float bayW, vec2 pid
   return inter * vec3(0.92, 0.97, 0.98);
 }
 // ================= PURE WINDOW: 일반 건물 창 한 칸 (wxGlass + glassMirror + 프레넬 대체) =================
+#ifndef GBUF
+uniform samplerCube uPwProbe; uniform float uPwProbeOn;
+#endif
 vec3 pwGlass(vec3 wn, vec3 vv, vec3 T3, vec2 uv, vec2 pane, vec2 cid, float lit, vec3 lc, float blindOn, float cdist, float w, float f0, vec3 gcol, vec3 hz, vec3 sunD) {
   bool lite = uWxQ < 0.72;
   float day = clamp(uWxDay, 0.0, 1.0), night = 1.0 - day;
   float gk = clamp(uWinGlow / 1.15, 0.0, 1.0);                       // 야간 1 / 노을 0.39 / 흐림 0.1 / 낮 0
   float fine = 1.0 - smoothstep(0.03, 0.10, w);                      // 창 한 칸이 픽셀보다 충분히 클 때만 디테일
-  vec3 tint = mix(PW_TINT, gcol / max(max(gcol.r, gcol.g), max(gcol.b, 0.02)), 0.25);
+  vec3 tint = PW_TINT;   // 건물별 유리색 제거
   vec3 Tn = T3 / max(length(T3), 1e-4), Bn = cross(wn, Tn);
   vec3 gN = wn;
   float wv = PW_WAVE * (1.0 - smoothstep(25.0, 110.0, cdist)) * fine;
@@ -3709,7 +3742,11 @@ vec3 pwGlass(vec3 wn, vec3 vv, vec3 T3, vec2 uv, vec2 pane, vec2 cid, float lit,
   float roomK = (1.0 - smoothstep(lite ? 22.0 : 70.0, lite ? 55.0 : 180.0, cdist)) * fine;
   if (roomK > 0.01) inter = mix(inter, pwInterior(uv, cid, d, pane, lit, lc, blindOn, night, gk, uWxOc), roomK);
   float ndv = clamp(dot(gN, -vv), 0.0, 1.0);
-  vec3 refl = pwSky(reflect(vv, gN), hz, 0.35, sunD, day, uWxOc);
+  vec3 Rr = reflect(vv, gN);
+  vec3 refl = pwSky(Rr, hz, 0.35, sunD, day, uWxOc);
+#ifndef GBUF
+  if (uPwProbeOn > 0.5) refl = textureCube(uPwProbe, Rr, 1.0).rgb;   // 실제 주변 건물·하늘
+#endif
   vec3 col = pwCompose(inter, refl, ndv, f0, tint);
   float e = min(min(uv.x, 1.0 - uv.x), min(uv.y, 1.0 - uv.y));
   col *= mix(1.0, mix(0.65, 1.0, smoothstep(0.0, 0.05, e)), fine);   // 창틀 테두리 미세 그림자
@@ -4229,7 +4266,7 @@ void shopCell(float u, float y, float w, float gH, float SW, out float h, out ve
     if (gls > 0.01) {
       vec2 pane_ = ground ? vec2(max(SW - 0.8, 1.0), 2.4) : (pFam < 0.5 ? vec2(max(pBW - 0.11, 0.5), max(pFH - pSill, 0.5)) : vec2(pWW, pWH));
       // PURE WINDOW: 방 레이-박스 + 프레넬 하늘 반사 (office 0.10 / apartment 0.08 / 상가 0.06)
-      vec3 gE_ = pwGlass(wn, vv, T3, uvW, pane_, cellId + seed * 1.37, lit, lc, ground ? 0.0 : 1.0, cdist, w, ground ? 0.06 : (pFam < 0.5 ? 0.10 : 0.08), gGC, fogColor, Lw);
+      vec3 gE_ = pwGlass(wn, vv, T3, uvW, pane_, cellId + seed * 1.37, lit, vec3(1.0), ground ? 0.0 : 1.0, cdist, w, ground ? 0.06 : (pFam < 0.5 ? 0.10 : 0.08), gGC, fogColor, Lw);
       emi += gE_ * gls * uWinQ;
     }
 #endif
@@ -4343,7 +4380,7 @@ void shopCell(float u, float y, float w, float gH, float SW, out float h, out ve
 function nmWallOBC(sh) {
   nmWallInit();
   const U = NM_WALL.U;
-  sh.uniforms.uWinQ = U.uWinQ; sh.uniforms.uWinGlow = U.uWinGlow; sh.uniforms.uWinFar = U.uWinFar; sh.uniforms.uGlassR = U.uGlassR;
+  sh.uniforms.uPwProbe = PW_PROBE.tex; sh.uniforms.uPwProbeOn = PW_PROBE.on; sh.uniforms.uWinQ = U.uWinQ; sh.uniforms.uWinGlow = U.uWinGlow; sh.uniforms.uWinFar = U.uWinFar; sh.uniforms.uGlassR = U.uGlassR;
   for (const k in WX.U) sh.uniforms[k] = WX.U[k];
   sh.uniforms.uTime = FC.time; sh.uniforms.tCor = FC.corTex; sh.uniforms.uCorC = FC.corC;
   sh.vertexShader = sh.vertexShader
@@ -7081,7 +7118,7 @@ function ldmPwPatch(m, c) {
     uPwPane: { value: new THREE.Vector2(c.bay * (1 - 2 * c.mx), c.fh * (1 - c.mt - c.mb - c.sp)) },
     uPwLitC: { value: c.lit }
   };
-  const decl = `uniform vec2 uPwGrid; uniform vec4 uPwOpen; uniform vec2 uPwPane; uniform float uPwLitC, uPwDay, uPwOc, uPwGk; uniform vec3 uPwHz;\n` + PW_CORE;
+  const decl = `uniform vec2 uPwGrid; uniform vec4 uPwOpen; uniform vec2 uPwPane; uniform float uPwLitC, uPwDay, uPwOc, uPwGk; uniform vec3 uPwHz; uniform samplerCube uPwProbe; uniform float uPwProbeOn;\n` + PW_CORE;
   const body = `
   {
     vec2 pwT = vUv * uPwGrid, pwC = floor(pwT), pwF = fract(pwT);
@@ -7110,7 +7147,7 @@ function ldmPwPatch(m, c) {
       vec3 pwD = vec3(dot(pwInto, pwTT), dot(pwInto, pwBB), dot(pwInto, -pwN));
       pwD = normalize(vec3(pwD.xy, max(pwD.z, 0.05)));
       float pwLit = step(pwH(pwC + 91.7), uPwLitC);
-      vec3 pwLc = mix(vec3(1.0, 0.78, 0.46), vec3(0.78, 0.9, 1.0), step(0.7, pwH(pwC + 9.2)));
+      vec3 pwLc = vec3(1.0);
       vec3 pwIn = pwInteriorAvg(pwLit, pwLc, pwNight, uPwGk, uPwOc);
       if (pwFine > 0.01) pwIn = mix(pwIn, pwInterior(pwW, pwC, pwD, uPwPane, pwLit, pwLc, 1.0, pwNight, uPwGk, uPwOc), pwFine);
 #if NUM_DIR_LIGHTS > 0
@@ -7120,6 +7157,7 @@ function ldmPwPatch(m, c) {
 #endif
       vec3 pwRw = inverseTransformDirection(reflect(pwInto, pwGN), viewMatrix);
       vec3 pwRefl = pwSky(pwRw, uPwHz, 0.55, pwSun, pwDay, uPwOc);
+      if (uPwProbeOn > 0.5) pwRefl = textureCube(uPwProbe, pwRw, 1.0).rgb;
       float pwNdv = clamp(dot(pwGN, -pwInto), 0.0, 1.0);
       vec3 pwCol = pwCompose(pwIn, pwRefl, pwNdv, 0.10, PW_TINT);
       float pwE = min(min(pwW.x, 1.0 - pwW.x), min(pwW.y, 1.0 - pwW.y));
@@ -7132,7 +7170,7 @@ function ldmPwPatch(m, c) {
   }`;
   m.extensions = Object.assign({}, m.extensions, { derivatives: true });
   m.onBeforeCompile = (sh) => {
-    Object.assign(sh.uniforms, U, { uPwDay: LDM.pwDay, uPwOc: LDM.pwOc, uPwGk: LDM.pwGk, uPwHz: LDM.skyH });
+    Object.assign(sh.uniforms, U, { uPwDay: LDM.pwDay, uPwOc: LDM.pwOc, uPwGk: LDM.pwGk, uPwHz: LDM.skyH, uPwProbe: PW_PROBE.tex, uPwProbeOn: PW_PROBE.on });
     sh.fragmentShader = sh.fragmentShader
       .replace('#include <common>', '#include <common>\n' + decl)
       .replace('#include <emissivemap_fragment>', '#include <emissivemap_fragment>\n' + body);
@@ -10722,6 +10760,7 @@ function perfGovern(avg) {
 function gfxUpdate() {
   if ((GFX._rsTick = (GFX._rsTick || 0) + 1) % 40 === 1) { try { gfxMarkReceivers(); } catch (e) {} }
   try { wglUpdate(); } catch (e) { if (!window.__wglErr) { window.__wglErr = 1; console.warn("windowGlow", e); } }
+  try { pwProbeUpdate(); } catch (e) { PW_PROBE.on.value = 0; if (!window.__pwpErr) { window.__pwpErr = 1; console.warn("pwProbe", e); } }
   gfx2Update();
   if (GFX.quality !== 'low' && GFX.envTex && (GFX.envTick = (GFX.envTick || 0) + 1) % 180 === 0) gfxApplyEnv();
   {   // 하늘은 항상 하나만, 항상 카메라 중심: 동결(matrixAutoUpdate=false)되거나 다른 하늘과 겹치면 구의 가장자리(원호)가 보인다
