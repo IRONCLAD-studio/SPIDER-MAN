@@ -2552,7 +2552,7 @@ canvas { display: block; width: 100%; height: 100%; }
     <header class="st-brand">
       <h1 class="st-title"><span>Manhattan 1:1</span><span>Web-Swing</span></h1>
       <p class="st-sub">실제 크기의 맨해튼 위를 거미줄로 날아다니세요.</p>
-      <span id="game-version" class="st-ver">v44 · 통유리 커튼월 원거리 LOD</span>
+      <span id="game-version" class="st-ver">v44b · 투명 유리 + 반사 복원</span>
     </header>
 
     <nav class="st-menu" aria-label="메인 메뉴">
@@ -3387,7 +3387,7 @@ float glBox(float c, float P, float a, float b, float f){
 //  - 한 주기가 약 3px 이상이면 대비 100%, 2px(나이퀴스트) 부근에서 '평균 면적비' 로만 수렴 → 단색 파란 면이 아니라 층 줄무늬가 끝까지 남는다
 //  - 패널별 밝기·반사 편차, 켜진 창(야간)은 패널이 해상될 때만 개별 표현, 서브픽셀이면 평균으로 수렴(반짝임 억제)
 //  - grf(반사율)는 유리 면적에만 실리고 스팬드럴/프레임은 낮게 → 반사가 창 구조를 덮지 않고 오히려 층 줄무늬를 또렷하게 한다
-void glassLod(float u, float yy, float seed, float dk, out vec3 gc, out vec3 ge, out float grf, out float gvis){
+void glassLod(float u, float yy, float seed, float dk, vec3 skyC, out vec3 gc, out vec3 ge, out float grf, out float gvis){
   float BW = pBW, FH = pFH, fwu = max(fwidth(u), 1e-4), fwy = max(fwidth(yy), 1e-4);
   float fxp = fwu / BW, fyp = fwy / FH;
   float ci = floor(u / BW), fi = floor(yy / FH), cx = u - ci * BW, cy = yy - fi * FH;
@@ -3399,14 +3399,14 @@ void glassLod(float u, float yy, float seed, float dk, out vec3 gc, out vec3 ge,
   float vis = vx * vy, frm = clamp(1.0 - vis - sp, 0.0, 1.0);
   float hv = h21(vec2(ci, fi) + seed * 13.0), hl = h21(vec2(ci, fi) + seed * 7.0 + 3.1), hf = h21(vec2(fi, 17.0) + seed * 5.0);
   float aP = axA * ayA, vr = (hv - 0.5) * aP, vf = (hf - 0.5) * ayA;
-  vec3 glassC = gGC * 0.5 * (1.0 + 1.1 * vr) * (1.0 + 0.30 * vf);
+  vec3 glassC = (gGC * 0.8 + skyC * 0.34 * (1.0 + 1.2 * vr) * (0.85 + 0.3 * smoothstep(0.0, 1.0, fract(yy / FH)))) * (1.0 + 0.30 * vf);   // v44b: 투명한 유리색 + 하늘/주변 반사색(패널별 편차)
   vec3 spanC = gWC * 0.9 * (1.0 + 0.30 * vf);
   vec3 frameC = gAC * 1.05;
   gc = (vis * glassC + sp * spanC + frm * frameC) * dk;
   float lit = mix(0.32, step(0.68, hl), aP);
   ge = vec3(1.0, 0.78, 0.46) * (lit * vis * uWinGlow * 0.55);
   float foot = max(fxp, fyp);
-  float rfW = mix(0.89, 0.78 + 0.22 * hv, aP) * (1.0 - 0.45 * smoothstep(0.18, 0.60, foot));
+  float rfW = mix(0.95, 0.80 + 0.20 * hv, aP) * (1.0 - 0.12 * smoothstep(0.30, 0.70, foot));
   grf = vis * rfW + sp * 0.10 + frm * 0.30;
   gvis = vis;
 }
@@ -3916,7 +3916,7 @@ void shopCell(float u, float y, float w, float gH, float SW, out float h, out ve
         float ug = dot(vLP.xz - vAnc, T3g.xz) + seed * 23.7;
         float gHg = gShopT > 0.5 ? (H < 22.0 ? 4.7 : (H < 70.0 ? 5.4 : 8.0)) : 0.0;
         vec3 glC_, glE_; float glV_;
-        glassLod(ug, y - gHg, seed, dkF, glC_, glE_, glRf_, glV_);
+        glassLod(ug, y - gHg, seed, dkF, mix(fogColor, vec3(0.45, 0.62, 0.90), 0.45), glC_, glE_, glRf_, glV_);
         farC = glC_; totalEmissiveRadiance += glE_;
       }
 #if NUM_DIR_LIGHTS > 0
@@ -4204,7 +4204,7 @@ void shopCell(float u, float y, float w, float gH, float SW, out float h, out ve
     vec3 glE_ = vec3(0.0); float glR_ = 0.0;
     if (pFam < 0.5) {
       avg2 = mix(gWC, gGC, 0.5) * 0.75 * mix(0.62, 1.0, smoothstep(0.0, 40.0, y));   // v19
-      if (fk < 0.999) { vec3 glC_; float glV_; glassLod(u, yy, seed, mix(0.62, 1.0, smoothstep(0.0, 40.0, y)), glC_, glE_, glR_, glV_); avg2 = glC_; }   // v44: 원거리 통유리 구조와 동일한 값으로 수렴(경계 이음새 제거)
+      if (fk < 0.999) { vec3 glC_; float glV_; glassLod(u, yy, seed, mix(0.62, 1.0, smoothstep(0.0, 40.0, y)), mix(fogColor, vec3(0.45, 0.62, 0.90), 0.45), glC_, glE_, glR_, glV_); avg2 = glC_; }   // v44: 원거리 통유리 구조와 동일한 값으로 수렴(경계 이음새 제거)
     }
     col = mix(avg2, col, fk); emi *= fk; gls *= fk;
     gls += glR_ * (1.0 - fk); emi += glE_ * (1.0 - fk);   // v44
@@ -4212,7 +4212,7 @@ void shopCell(float u, float y, float w, float gH, float SW, out float h, out ve
     col *= nmSunTint(lnn, (pFam < 0.5 ? 0.35 : 1.0) * wallM);   // v25: 양지 = 따뜻한 베이지/황금, 음지 = 차가운 청회색
     diffuseColor.rgb = col * ao * shadowK;
     gRough = rough; gMetal = metal; totalEmissiveRadiance += emi; gWN = wn; gUse = nearK > 0.005 || length(bump) > 0.0 ? 1.0 : 0.0;
-    vfxWin = gls * (pFam < 0.5 ? (1.0 - 0.45 * smoothstep(0.18, 0.60, max(fwU_ / pBW, fwY_ / pFH))) : 1.0);   // v44: 통유리 — 패널이 픽셀 크기로 작아지면 반사 가중을 낮춰 창 구조가 반사에 덮이지 않게 한다
+    vfxWin = gls * (pFam < 0.5 ? (1.0 - 0.12 * smoothstep(0.30, 0.70, max(fwU_ / pBW, fwY_ / pFH))) : 1.0);   // v44: 통유리 — 패널이 픽셀 크기로 작아지면 반사 가중을 낮춰 창 구조가 반사에 덮이지 않게 한다
     }
   } else if (gn.y > 0.5 && H > 1.0 && vSty.z > 0.0) {
     float rn = fbm(vWP.xz * 0.35);
@@ -12760,7 +12760,7 @@ function hrtBuildMaterials(u) {
               float br = ground > 0.5 ? (1.0 - pud) * 0.006 : 0.0015;
               hitCol = (texture2D(tScene, hs).rgb * 2.0 + texture2D(tScene, hs + vec2(br, 0.0)).rgb + texture2D(tScene, hs - vec2(br, 0.0)).rgb) * 0.25;
               hitCol = min(hitCol, vec3(1.6));
-              hit = edge * (1.0 - smoothstep(0.8, 1.0, float(i) / 40.0)) * (1.0 - smoothstep(0.2, 0.5, Rj.z)) * (1.0 - 0.5 * smoothstep(800.0, 1600.0, D));   // v44: 원거리는 SSR 히트(고주파 반짝임) 대신 부드러운 환경 반사로 수렴
+              hit = edge * (1.0 - smoothstep(0.8, 1.0, float(i) / 40.0)) * (1.0 - smoothstep(0.2, 0.5, Rj.z)) * (1.0 - 0.2 * smoothstep(1200.0, 1900.0, D));   // v44: 원거리는 SSR 히트(고주파 반짝임) 대신 부드러운 환경 반사로 수렴
               break;
             }
           }
