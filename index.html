@@ -2552,7 +2552,7 @@ canvas { display: block; width: 100%; height: 100%; }
     <header class="st-brand">
       <h1 class="st-title"><span>Manhattan 1:1</span><span>Web-Swing</span></h1>
       <p class="st-sub">실제 크기의 맨해튼 위를 거미줄로 날아다니세요.</p>
-      <span id="game-version" class="st-ver">v44b · 투명 유리 + 반사 복원</span>
+      <span id="game-version" class="st-ver">v46 · 레이트레이싱 반사(1프레임) · SSR 제거</span>
     </header>
 
     <nav class="st-menu" aria-label="메인 메뉴">
@@ -4403,7 +4403,7 @@ function nmMakeMaterial() {
   window.__baseWallMat = m;
   return m;
 }
-// 창문 마스크(vfxWin)를 픽셀별 반사도로 출력하는 G-buffer 전용 외벽 재질 → HRT/SSR 레이트레이싱이 유리에만 적용된다.
+// 창문 마스크(vfxWin)를 픽셀별 반사도로 출력하는 G-buffer 전용 외벽 재질 → HRT 레이트레이싱 반사가 유리에만 적용된다.
 function nmMakeGMat(useFloat) {
   nmWallInit();
   const g = new THREE.MeshStandardMaterial({ vertexColors: true, flatShading: true, side: THREE.DoubleSide, toneMapped: false });
@@ -9940,7 +9940,7 @@ const GFX_PRESETS = {
   medium: { label: '보통 (권장)',            maxPR: 2.0, shadow: 2048, bShadow: true,  bloom: false, shR: 150 },
   high:   { label: '높음 (고화질 그림자+블룸)', maxPR: 2.0, shadow: 2048, bShadow: true,  bloom: true, loadR: 900, shR: 190 },
   ultra:  { label: '최고급 (울트라: 반사·빛줄기·시네마 후처리)', maxPR: 2.0, shadow: 4096, bShadow: true, bloom: true, ultra: true, loadR: 1200, shR: 230 },
-  cinema: { label: '시네마틱 (SSR·볼류메트릭·모션블러·AO·2단 그림자)', maxPR: 1.25, shadow: 2048, bShadow: true, bloom: true, ultra: true, cinema: true, loadR: 800, shR: 230 },
+  cinema: { label: '시네마틱 (레이트레이싱 반사·볼류메트릭·모션블러·AO·2단 그림자)', maxPR: 1.25, shadow: 2048, bShadow: true, bloom: true, ultra: true, cinema: true, loadR: 800, shR: 230 },
   realistic: { label: '리얼리스틱 (RT Shadow + RTAO)', maxPR: 2.0, shadow: 0, bShadow: false, bloom: true, ultra: true, cinema: true, realistic: true, loadR: 1200, shR: 230 }
 };
 
@@ -10385,57 +10385,25 @@ function gfxBloomInit() {
           float wetG = wet * ground * (0.30 + 0.70 * pud);
           c *= 1.0 - 0.42 * wet * ground;
           float refl = max(rf, wetG);
-          // --- SSR (화면공간 레이마칭 + 하늘 폴백) ---
+          // --- 레이트레이싱 반사 합성 (HRT) ---
           if (hrtOn > 0.5) {
             // 하이브리드 반사 결과(사전곱 RGBA): C' = C·(1-A) + P
             vec4 hr = hrtSample(uv, D); c = c * (1.0 - hr.a) + hr.rgb / hrtEnc;
           } else if (refl > 0.03) {
+            // [v46] HRT가 꺼져 있을 때: 화면공간 레이마칭(SSR) 없이 환경 큐브맵(하늘+스카이라인) 반사만 사용
             vec3 V = normalize(vp); vec3 Rv = reflect(V, nV);
             float fres = 0.04 + 0.96 * pow(1.0 - clamp(dot(nV, -V), 0.0, 1.0), 5.0);
-            vec3 hitCol = vec3(0.0); float hit = 0.0;
-            // 반사 레이: 선형 스텝 + 교차 검출 + 이분 탐색 정제 + 두께/뒷면 거부 (줄무늬·유령 반사 방지)
-            if (Rv.z < 0.5) {
-              float stepL = max(0.8, D * 0.012); vec3 p = vp, pp = vp; float pd = -1.0;
-              p += Rv * stepL * hh(gl_FragCoord.xy * 0.731);   // 고정 지터(시간 변화 없음 → 깜빡임 없음)
-              for (int i = 0; i < 24; i++) {
-                pp = p; p += Rv * stepL; stepL *= 1.06; if (p.z > -0.3) break;
-                vec2 su = proj(p);
-                if (su.x < 0.0 || su.x > 1.0 || su.y < 0.0 || su.y > 1.0) break;
-                float tr; float Ds = gDepth(su, tr); float diff = (-p.z) - Ds;
-                if (tr < -0.5) continue;   // 스파이더맨 본체는 반사에서 제외
-                if (diff > 0.0 && pd <= 0.0 && Ds < 2150.0) {
-                  vec3 ra = pp, rb = p;
-                  for (int j = 0; j < 6; j++) { vec3 rm = (ra + rb) * 0.5; float tq; float dm = (-rm.z) - gDepth(proj(rm), tq); if (dm > 0.0) rb = rm; else ra = rm; }
-                  vec2 hs = proj(rb); float tq2; float Dh = gDepth(hs, tq2); float dd = (-rb.z) - Dh;
-                  float thick = clamp(Dh * 0.02, 0.35, 3.0);
-                  bool ok = abs(dd) < thick && tq2 >= -0.5 && hs.x > 0.0 && hs.x < 1.0 && hs.y > 0.0 && hs.y < 1.0;
-                  if (ok && gfl > 0.5) { vec3 nh = gNorm(hs); if (dot(nh, Rv) > 0.12) ok = false; }   // 뒷면 히트 거부
-                  if (ok) {
-                    float edge = smoothstep(0.0, 0.14, min(min(hs.x, 1.0 - hs.x), min(hs.y, 1.0 - hs.y)));
-                    float br = ground > 0.5 ? (1.0 - pud) * 0.006 : 0.0015;
-                    hitCol = (texture2D(tScene, hs).rgb * 2.0 + texture2D(tScene, hs + vec2(br, 0.0)).rgb + texture2D(tScene, hs - vec2(br, 0.0)).rgb) * 0.25;
-                    hitCol = min(hitCol, vec3(1.6));
-                    hit = edge * (1.0 - smoothstep(0.8, 1.0, float(i) / 40.0)) * (1.0 - smoothstep(0.2, 0.5, Rv.z));
-                    break;
-                  }
-                }
-                pd = diff;
-              }
-            }
             vec3 RW = normalize(rotv(Rv));
             float sh = clamp(RW.y, 0.0, 1.0);
             vec3 skyC = mix(skyHor, skyTop, pow(sh, 0.55)) * 0.85;
             skyC += sunCol * pow(max(dot(RW, sunDirW), 0.0), 2500.0) * min(sunI, 1.6) * 0.6;
-            float _sa = length(cross(RW, normalize(sunDirW))); float _sd = (1.0 - smoothstep(0.0036, 0.0046, _sa)) * step(0.0, dot(RW, normalize(sunDirW))) * (1.0 - 0.55 * (1.0 - sqrt(max(1.0 - (_sa / 0.0046) * (_sa / 0.0046), 0.0))));
-            skyC += sunCol * _sd * 3.0 * min(sunI, 1.6);
             if (RW.y < 0.0) skyC = skyHor * 0.35;
             if (hasEnv > 0.5) { skyC = textureCube(tEnv, RW).rgb; if (RW.y < 0.0) skyC *= 0.5; }
-      skyC *= 1.0 - 0.6 * pow(max(dot(RW, normalize(sunDirW)), 0.0), 10.0); skyC = min(skyC, vec3(0.9));   // 반사 속 태양/하늘 과노출 억제
-            vec3 rc = mix(skyC, hitCol, hit);
+            skyC *= 1.0 - 0.6 * pow(max(dot(RW, normalize(sunDirW)), 0.0), 10.0); skyC = min(skyC, vec3(0.9));
             float disc = max(max(abs(Dl - D), abs(Dr - D)), max(abs(Du - D), abs(Dd - D))) / max(D, 1.0);
             float w = clamp(refl * mix(0.7, 1.0, fres) * 1.3, 0.0, 0.95);
-            w *= (1.0 - smoothstep(0.015, 0.05, disc)) * (1.0 - smoothstep(380.0, 900.0, D));   // 깊이 불연속(건물 모서리)·원거리 글리치 억제
-            c = mix(c, rc, w);
+            w *= (1.0 - smoothstep(0.015, 0.05, disc)) * (1.0 - smoothstep(380.0, 900.0, D));
+            c = mix(c, skyC, w);
           }
         }
         // --- 볼류메트릭 안개(높이 감쇠 + 노이즈 밀도 + 태양 산란) ---
@@ -12875,16 +12843,14 @@ function vfxSkylineMesh(mode) {
 
 // ---- 월드 비율(미터 기준) UV: 큰 면에서 창문 텍스처가 늘어지는 현상 방지 ----
 
+// [v46] 반사 = 월드 공간 레이트레이싱(건물 높이장 계층 가속구조) · 매 프레임 독립 계산(1프레임) — SSR/템포럴 누적 없음
 const HRT = {
   enabled: true,
-  scaleMove: 0.5, scaleStill: (typeof GFX_MOBILE !== 'undefined' && GFX_MOBILE) ? 0.6 : 0.75,
-  settleFrames: 10,            // 정지 후 이 프레임이 지나면 '수렴 모드' 진입
-  maxAccum: 64,                // 수렴 프레임 상한(알파 하한 = 1/maxAccum 근처)
-  scale: 0.5, w: 0, h: 0, cur: null, hist: [null, null], ri: 0,
-  mRefl: null, mTemp: null, hdr: false, reset: true,
-  still: 0, motion: 0, frame: 0, lastT: 0, dtEma: 16.7, perf: 1,
-  prevPos: new THREE.Vector3(), prevFwd: new THREE.Vector3(0, 0, -1), fwd: new THREE.Vector3(),
-  mode: 'move', stats: {}
+  scale: (typeof GFX_MOBILE !== 'undefined' && GFX_MOBILE) ? 0.5 : 0.75,   // 반사 버퍼 해상도 비율(고정). 누적/수렴이 없으므로 이동 중에도 같은 품질
+  w: 0, h: 0, cur: null, mRefl: null, hdr: false,
+  frame: 0, lastT: 0, dtEma: 16.7, perf: 1,
+  hf: null, hfFail: false, hasHF: false,
+  mode: 'raytrace', stats: {}
 };
 // 반사/템포럴 패스가 공유하는 GLSL 유틸 (G-buffer 디코딩, 뷰공간 복원, 투영)
 const HRT_COMMON = `
@@ -12901,10 +12867,12 @@ const HRT_COMMON = `
 const HRT_VS = 'varying vec2 vUv; void main(){ vUv = uv; gl_Position = vec4(position.xy, 0.0, 1.0); }';
 
 function hrtBuildMaterials(u) {
+  const mobile = (typeof GFX_MOBILE !== 'undefined' && GFX_MOBILE);
   const reflFS = `
-    uniform sampler2D tScene, tG; uniform samplerCube tEnv;
-    uniform vec2 gsize; uniform float tanHalf, aspect, gfl, hasEnv, wet, fogK, sunI;
-    uniform float hrtFrame, hrtSteps, hrtMaxDist, hrtRough, hrtEnc, hrtMaxL;
+    uniform sampler2D tG; uniform samplerCube tEnv;
+    uniform highp sampler2D tH0, tH1, tH2, tH3, tH4;       // 건물 높이장 + 최대값 피라미드(레이트레이싱 가속구조)
+    uniform vec2 gsize, uHFo; uniform vec4 uHFp;
+    uniform float tanHalf, aspect, gfl, hasEnv, wet, sunI, hrtEnc, hrtMaxL, hfOn, hrtGY, hrtGlow;
     uniform mat4 camWorld; uniform vec3 camPos, fogCol, sunDirW, sunCol, skyTop, skyHor;
     varying vec2 vUv;
     ${HRT_COMMON}
@@ -12912,8 +12880,76 @@ function hrtBuildMaterials(u) {
     float n3(vec3 p){ vec3 i = floor(p), f = fract(p); f = f * f * (3.0 - 2.0 * f);
       return mix(mix(mix(h3(i), h3(i + vec3(1,0,0)), f.x), mix(h3(i + vec3(0,1,0)), h3(i + vec3(1,1,0)), f.x), f.y),
                  mix(mix(h3(i + vec3(0,0,1)), h3(i + vec3(1,0,1)), f.x), mix(h3(i + vec3(0,1,1)), h3(i + vec3(1,1,1)), f.x), f.y), f.z); }
-    // Interleaved Gradient Noise: 화면 좌표 + 프레임 번호로 만든 저왜곡 노이즈 → 시간적 누적에 유리
-    float ign(vec2 p){ return fract(52.9829189 * fract(dot(p, vec2(0.06711056, 0.00583715)))); }
+
+    // ---------- 월드 공간 레이트레이싱 ----------
+    float hfAt(int k, vec2 uv){ if (k == 0) return texture2D(tH0, uv).r; if (k == 1) return texture2D(tH1, uv).r; if (k == 2) return texture2D(tH2, uv).r; if (k == 3) return texture2D(tH3, uv).r; return texture2D(tH4, uv).r; }
+    vec2 hfUV(vec2 xz){ return vec2((xz.x - uHFo.x) / uHFp.x, (uHFo.y - xz.y) / uHFp.x); }
+    float hfH0(vec2 xz){ vec2 uv = clamp(hfUV(xz), 0.001, 0.999); return texture2D(tH0, uv).r; }
+    // 광선 o + L·s 를 높이장에서 추적. 수평 이동거리 t 로 매개화(수평 방향 dir, 기울기 sl = dy/dt).
+    // 최대값 피라미드로 빈 공간은 큰 칸 단위로 건너뛰고(k↑), 막히면 세밀한 칸으로 내려가(k↓) 정확한 교차 칸을 찾는다.
+    // 위로 가는 광선(태양)과 달리 아래로 향하는 광선은 칸의 '출구 높이'로 판정해야 놓치지 않는다.
+    bool rtTrace(vec3 o, vec3 L, out vec3 P, out float M0){
+      P = o; M0 = hrtGY;
+      float hl = length(L.xz);
+      if (L.y > 0.0 && hl < 1e-4) return false;                       // 거의 수직 상향: 하늘
+      vec2 dir = hl > 1e-4 ? L.xz / hl : vec2(1.0, 0.0);
+      float sl = L.y / max(hl, 1e-4);
+      vec2 gd = vec2(dir.x, -dir.y);
+      float base = uHFp.x / uHFp.y;
+      float tMax = sl < 0.0 ? (o.y - hrtGY) / (-sl) : 1e9;            // 지면 평면에 닿는 거리
+      float t = 1.0; int k = 1;
+      for (int i = 0; i < HF_ITERS; i++) {
+        if (t >= tMax) { P = vec3(o.x + dir.x * tMax, hrtGY, o.z + dir.y * tMax); M0 = hrtGY; return true; }
+        vec2 xz = o.xz + dir * t; float ry = o.y + sl * t;
+        if (ry > uHFp.z) return false;                                  // 가장 높은 건물보다 위로 올라감: 하늘
+        vec2 uv = hfUV(xz);
+        if (uv.x <= 0.0 || uv.x >= 1.0 || uv.y <= 0.0 || uv.y >= 1.0) return false;
+        float cs = base * exp2(float(k));
+        vec2 gp = uv * uHFp.x / cs; vec2 cell = floor(gp);
+        float M = hfAt(k, (cell + 0.5) * cs / uHFp.x);
+        float tx = gd.x > 1e-5 ? (cell.x + 1.0 - gp.x) / gd.x : (gd.x < -1e-5 ? (cell.x - gp.x) / gd.x : 1e9);
+        float ty = gd.y > 1e-5 ? (cell.y + 1.0 - gp.y) / gd.y : (gd.y < -1e-5 ? (cell.y - gp.y) / gd.y : 1e9);
+        float te = t + min(tx, ty) * cs;                                // 이 칸에서 나가는 지점
+        float ryE = o.y + sl * te;
+        float top = M + uHFp.w;
+        if (min(ry, ryE) > top) { t = te + 0.02 * cs; k = min(k + 1, 4); }
+        else if (k == 0) {
+          float th = t;
+          if (ry > top && sl < 0.0) th = min(te, t + (ry - top) / (-sl));   // 칸 안에서 지붕 높이에 닿는 지점
+          P = vec3(o.x + dir.x * th, o.y + sl * th, o.z + dir.y * th); M0 = M; return true;
+        }
+        else k--;
+      }
+      return false;
+    }
+    // 히트 지점 셰이딩: 높이장 기울기로 법선(지붕/벽/지면) → 창문 격자 · 야간 점등 · 태양광 · 하늘광
+    vec3 hitShade(vec3 P, float M0, vec3 L, vec3 skyAmb){
+      float depth = M0 - P.y;
+      vec2 hd = L.xz / max(length(L.xz), 1e-4);
+      float gx = hfH0(P.xz - vec2(2.0, 0.0)) - hfH0(P.xz + vec2(2.0, 0.0));
+      float gz = hfH0(P.xz - vec2(0.0, 2.0)) - hfH0(P.xz + vec2(0.0, 2.0));
+      vec3 N = vec3(0.0, 1.0, 0.0); float wall = 0.0;
+      if (depth > 1.2 && P.y > hrtGY + 1.0) { vec2 g = vec2(gx, gz); float gl = length(g); vec2 nn = gl > 1.0 ? g / gl : -hd; N = vec3(nn.x, 0.0, nn.y); wall = 1.0; }
+      if (dot(N, L) > 0.0) N = -N;
+      float bid = h3(vec3(floor(M0 * 0.5), floor(M0 * 0.13), 3.0));
+      vec3 alb; vec3 emi = vec3(0.0);
+      if (wall > 0.5) {
+        alb = mix(vec3(0.30, 0.27, 0.25), vec3(0.20, 0.25, 0.30), step(0.5, bid)) * (0.8 + 0.5 * h3(vec3(bid * 7.0, 1.0, 2.0)));
+        float s = dot(P.xz, vec2(-N.z, N.x));
+        vec2 wc = vec2(s / 2.7, P.y / 3.7); vec2 wi = floor(wc), wf = fract(wc);
+        float win = step(0.16, wf.x) * step(wf.x, 0.84) * step(0.2, wf.y) * step(wf.y, 0.78);
+        float lit = step(0.64, h3(vec3(wi, bid * 31.0)));
+        alb = mix(alb, skyHor * 0.35 + 0.02, win * 0.85);
+        emi = vec3(1.0, 0.78, 0.46) * lit * win * hrtGlow * 1.3;
+      } else if (P.y < hrtGY + 0.9) {
+        alb = vec3(0.06);                                                // 아스팔트
+      } else {
+        alb = vec3(0.16, 0.16, 0.17) * (0.8 + 0.4 * bid);                // 지붕
+      }
+      float ndl = max(dot(N, normalize(sunDirW)), 0.0);
+      vec3 amb = mix(skyHor * 0.5 + 0.03, skyTop * 0.6 + 0.04, N.y * 0.5 + 0.5);
+      return min(alb * (sunCol * min(sunI, 1.6) * ndl * 0.75 + amb) + emi, vec3(1.2));
+    }
     void main(){
       vec2 uv = vUv; float rf; float D = gDepth(uv, rf);
       if (D > 2150.0) { gl_FragColor = vec4(0.0); return; }                       // 하늘: 반사 없음
@@ -12935,166 +12971,101 @@ function hrtBuildMaterials(u) {
       if (refl <= 0.03) { gl_FragColor = vec4(0.0); return; }                      // ★ Selective: 반사 불가 표면은 광선을 쏘지 않는다
       vec3 V = normalize(vp); vec3 Rv = reflect(V, nV);                            // 거울 반사 방향 R = V - 2(V·N)N
       float fres = 0.04 + 0.96 * pow(1.0 - clamp(dot(nV, -V), 0.0, 1.0), 5.0);     // Schlick 프레넬 근사
-      // --- 글로시 지터: 거칠기에 비례해 반사 방향을 조금씩 흔든다. 프레임마다 다른 방향을 누적하면
-      //     마이크로패싯 로브(부드러운 반사)로 수렴한다. hrtRough=0(이동 중)이면 완전한 거울 반사.
-      float rough = hrtRough * (ground > 0.5 ? (0.35 + 0.65 * (1.0 - pud)) : (1.0 - 0.8 * smoothstep(0.25, 0.6, rf)));
-      vec3 rn = vec3(ign(gl_FragCoord.xy + hrtFrame * 5.588), ign(gl_FragCoord.yx * 1.31 + hrtFrame * 3.17), ign(gl_FragCoord.xy * 0.77 + hrtFrame * 7.31)) - 0.5;
-      vec3 Rj = normalize(Rv + rn * 2.0 * rough); if (dot(Rj, nV) < 0.02) Rj = Rv;  // 로브가 표면 아래로 파고들지 않게
-      // --- 1단계: 화면공간 레이마칭 (선형 스텝 → 교차 검출 → 이분 탐색 정제 → 두께/뒷면 거부)
-      vec3 hitCol = vec3(0.0); float hit = 0.0;
-      if (Rj.z < 0.5) {                                                            // 카메라 쪽으로 오는 광선은 화면에 정보가 없다
-        float stepL = max(0.8, D * 0.012); vec3 p = vp, pp = vp; float pd = -1.0;
-        p += Rj * stepL * ign(gl_FragCoord.xy + hrtFrame * 2.71);                  // 스텝 시작 지터(밴딩 제거)
-        for (int i = 0; i < 40; i++) {
-          if (float(i) >= hrtSteps) break;                                         // 동적 스텝 예산
-          pp = p; p += Rj * stepL; stepL *= 1.12;                                   // 점점 커지는 스텝(근거리 정밀, 원거리 빠르게)
-          vec3 dd0 = p - vp; if (dot(dd0, dd0) > hrtMaxDist * hrtMaxDist || p.z > -0.3) break;   // ★ Max Ray Distance
-          vec2 su = proj(p); if (su.x < 0.0 || su.x > 1.0 || su.y < 0.0 || su.y > 1.0) break;
-          float tr; float Ds = gDepth(su, tr); float diff = (-p.z) - Ds;           // diff > 0 : 광선이 표면 뒤로 넘어감
-          if (tr < -0.5) continue;                                                 // 스파이더맨 본체는 반사 제외(분신 방지)
-          if (diff > 0.0 && pd <= 0.0 && Ds < 2150.0) {                            // 앞→뒤로 교차한 순간
-            vec3 ra = pp, rb = p;
-            for (int j = 0; j < 6; j++) { vec3 rm = (ra + rb) * 0.5; float tq; float dm = (-rm.z) - gDepth(proj(rm), tq); if (dm > 0.0) rb = rm; else ra = rm; }   // 이분 탐색
-            vec2 hs = proj(rb); float tq2; float Dh = gDepth(hs, tq2); float dz = (-rb.z) - Dh;
-            float thick = clamp(Dh * 0.02, 0.35, 3.0);                             // 깊이 비례 두께: 얇은 앞 물체 뒤로 새는 광선 거부
-            bool ok = abs(dz) < thick && tq2 >= -0.5 && hs.x > 0.0 && hs.x < 1.0 && hs.y > 0.0 && hs.y < 1.0;
-            if (ok && gfl > 0.5) { vec3 nh = gNorm(hs); if (dot(nh, Rj) > 0.12) ok = false; }   // 뒷면 히트 거부
-            if (ok) {
-              float edge = smoothstep(0.0, 0.14, min(min(hs.x, 1.0 - hs.x), min(hs.y, 1.0 - hs.y)));
-              float br = ground > 0.5 ? (1.0 - pud) * 0.006 : 0.0015;
-              hitCol = (texture2D(tScene, hs).rgb * 2.0 + texture2D(tScene, hs + vec2(br, 0.0)).rgb + texture2D(tScene, hs - vec2(br, 0.0)).rgb) * 0.25;
-              hitCol = min(hitCol, vec3(1.6));
-              hit = edge * (1.0 - smoothstep(0.8, 1.0, float(i) / 40.0)) * (1.0 - smoothstep(0.2, 0.5, Rj.z)) * (1.0 - 0.2 * smoothstep(1200.0, 1900.0, D));   // v44: 원거리는 SSR 히트(고주파 반짝임) 대신 부드러운 환경 반사로 수렴
-              break;
-            }
-          }
-          pd = diff;
-        }
-      }
-      // --- 3단계(하늘) 준비
-      vec3 RW = normalize(rotv(Rj));
+      // --- 하늘/환경 (광선이 아무것도 못 맞췄을 때 + 원거리 안개 색)
+      vec3 RW = normalize(rotv(Rv));
       float shy = clamp(RW.y, 0.0, 1.0);
       vec3 skyC = mix(skyHor, skyTop, pow(shy, 0.55)) * 0.85;
       skyC += sunCol * pow(max(dot(RW, sunDirW), 0.0), 2500.0) * min(sunI, 1.6) * 0.6;
-            float _sa = length(cross(RW, normalize(sunDirW))); float _sd = (1.0 - smoothstep(0.0036, 0.0046, _sa)) * step(0.0, dot(RW, normalize(sunDirW))) * (1.0 - 0.55 * (1.0 - sqrt(max(1.0 - (_sa / 0.0046) * (_sa / 0.0046), 0.0))));
-            skyC += sunCol * _sd * 3.0 * min(sunI, 1.6);
+      float _sa = length(cross(RW, normalize(sunDirW))); float _sd = (1.0 - smoothstep(0.0036, 0.0046, _sa)) * step(0.0, dot(RW, normalize(sunDirW))) * (1.0 - 0.55 * (1.0 - sqrt(max(1.0 - (_sa / 0.0046) * (_sa / 0.0046), 0.0))));
+      skyC += sunCol * _sd * 3.0 * min(sunI, 1.6);
       if (RW.y < 0.0) skyC = skyHor * 0.35;
       if (hasEnv > 0.5) { skyC = textureCube(tEnv, RW).rgb; if (RW.y < 0.0) skyC *= 0.5; }
       skyC *= 1.0 - 0.6 * pow(max(dot(RW, normalize(sunDirW)), 0.0), 10.0); skyC = min(skyC, vec3(0.9));   // 반사 속 태양/하늘 과노출 억제
-      // --- 2단계: SSR이 놓친 부분(hit<1)은 환경 큐브맵(하늘+도시 스카이라인)으로 부드럽게 폴백
-      vec3 rc = mix(skyC, hitCol, hit);
+      // --- 레이트레이싱: 표면에서 거울 방향으로 월드 광선을 쏴서 건물/지면과의 실제 교차점을 구한다
+      vec3 rc = skyC;
+      if (hfOn > 0.5) {
+        vec3 o = wp + nW * 1.2, P; float M0;
+        if (rtTrace(o, RW, P, M0)) {
+          vec3 sh = hitShade(P, M0, RW, skyC);
+          float haze = 1.0 - exp(-length(P - o) * 0.0007);                         // 대기 원근: 멀수록 하늘색으로 수렴
+          rc = mix(sh, skyC, haze);
+        }
+      }
       float w = clamp(refl * mix(0.7, 1.0, fres) * 1.3, 0.0, 0.95);
       if (gfl < 0.5) { float disc = max(max(abs(Dl - D), abs(Dr - D)), max(abs(Du - D), abs(Dd - D))) / max(D, 1.0); w *= 1.0 - smoothstep(0.015, 0.05, disc); }
       w *= 1.0 - smoothstep(1900.0, 2150.0, D);
       // 사전곱(premultiplied) 저장: 반사 없는 이웃과 섞여도 색이 번지지 않는다. hrtEnc는 8비트 폴백용 스케일.
       gl_FragColor = vec4(min(rc, vec3(hrtMaxL)) * w * hrtEnc, w);
     }`;
+  const dummy = new THREE.DataTexture(new Float32Array([0]), 1, 1, THREE.RedFormat, THREE.FloatType);
+  dummy.needsUpdate = true;
   HRT.mRefl = new THREE.ShaderMaterial({ depthTest: false, depthWrite: false, vertexShader: HRT_VS, fragmentShader: reflFS,
-    uniforms: { tScene: u.tScene, tG: u.tG, tEnv: u.tEnv, gsize: u.gsize, tanHalf: u.tanHalf, aspect: u.aspect, gfl: u.gfl, hasEnv: u.hasEnv,
-      wet: u.wet, fogK: u.fogK, sunI: u.sunI, camWorld: u.camWorld, camPos: u.camPos,
+    defines: { HF_ITERS: mobile ? 56 : 96 },
+    uniforms: { tG: u.tG, tEnv: u.tEnv, gsize: u.gsize, tanHalf: u.tanHalf, aspect: u.aspect, gfl: u.gfl, hasEnv: u.hasEnv,
+      wet: u.wet, sunI: u.sunI, camWorld: u.camWorld, camPos: u.camPos,
       fogCol: u.fogCol, sunDirW: u.sunDirW, sunCol: u.sunCol, skyTop: u.skyTop, skyHor: u.skyHor,
-      hrtFrame: { value: 0 }, hrtSteps: { value: 32 }, hrtMaxDist: { value: 1e6 },
-      hrtRough: { value: 0 }, hrtEnc: { value: 1 }, hrtMaxL: { value: 6 } } });
-
-  // ---------- 시간적 디노이저 ----------
-  const tempFS = `
-    uniform sampler2D tCur, tHist, tG; uniform float tanHalf, aspect, gfl, hrtAlpha, hrtGamma, hrtReset;
-    uniform mat4 camWorld, prevVP; uniform vec3 camPos; uniform vec2 texel;
-    varying vec2 vUv;
-    ${HRT_COMMON}
-    void main(){
-      vec2 uv = vUv;
-      vec4 cur = texture2D(tCur, uv);
-      // (1) 3x3 이웃 통계: 평균 m1, 표준편차 sg  → 이웃이 허용하는 색 범위 [m1-γσ, m1+γσ]
-      vec4 m1 = vec4(0.0), m2 = vec4(0.0);
-      for (int j = -1; j <= 1; j++) for (int i = -1; i <= 1; i++) { vec4 s = texture2D(tCur, uv + vec2(float(i), float(j)) * texel); m1 += s; m2 += s * s; }
-      m1 /= 9.0; m2 /= 9.0; vec4 sg = sqrt(max(m2 - m1 * m1, 0.0));
-      float rf; float D = gDepth(uv, rf);
-      float a = 1.0; vec4 hist = cur;
-      if (D < 2150.0 && hrtReset < 0.5) {
-        // (2) 재투영: 현재 픽셀의 월드 좌표 → 이전 프레임 VP 행렬로 투영 → 이전 프레임 화면 UV
-        vec3 wp = camPos + rotv(vPos(uv, D));
-        vec4 pc = prevVP * vec4(wp, 1.0);
-        if (pc.w > 0.01) {
-          vec2 pu = pc.xy / pc.w * 0.5 + 0.5;
-          if (pu.x > 0.0 && pu.x < 1.0 && pu.y > 0.0 && pu.y < 1.0) {
-            hist = texture2D(tHist, pu);
-            // (3) 분산 클리핑: 이전 결과가 현재 이웃과 너무 다르면(고스트) 허용 범위로 끌어온다
-            hist = clamp(hist, m1 - sg * hrtGamma, m1 + sg * hrtGamma);
-            // (4) 이동량이 크면 과거 신뢰도를 낮춘다(반사는 표면과 다르게 움직이므로 재투영 오차가 큼)
-            float vlen = length((pu - uv) / texel);
-            a = max(hrtAlpha, clamp(vlen * 0.05, 0.0, 0.6));
-          }
-        }
-      }
-      gl_FragColor = mix(hist, cur, a);    // 지수 이동 평균(EMA): out = lerp(history, current, alpha)
-    }`;
-  HRT.mTemp = new THREE.ShaderMaterial({ depthTest: false, depthWrite: false, vertexShader: HRT_VS, fragmentShader: tempFS,
-    uniforms: { tCur: { value: null }, tHist: { value: null }, tG: u.tG, tanHalf: u.tanHalf, aspect: u.aspect, gfl: u.gfl, camWorld: u.camWorld, camPos: u.camPos,
-      prevVP: u.prevVP, texel: { value: new THREE.Vector2() }, hrtAlpha: { value: 1 }, hrtGamma: { value: 1 }, hrtReset: { value: 1 } } });
+      tH0: { value: dummy }, tH1: { value: dummy }, tH2: { value: dummy }, tH3: { value: dummy }, tH4: { value: dummy },
+      uHFo: { value: new THREE.Vector2() }, uHFp: { value: new THREE.Vector4(1, 1, 1, 0.5) },
+      hfOn: { value: 0 }, hrtGY: { value: 0 }, hrtGlow: { value: 0 },
+      hrtEnc: { value: 1 }, hrtMaxL: { value: 6 } } });
 }
 
 function hrtAlloc(w, h) {
   hrtDispose(true);
   const ok = renderer.capabilities.isWebGL2 && (renderer.extensions.has('EXT_color_buffer_float') || renderer.extensions.has('EXT_color_buffer_half_float'));
   HRT.hdr = !!ok;
-  const mk = (filter) => { const t = new THREE.WebGLRenderTarget(w, h, { minFilter: filter, magFilter: filter, format: THREE.RGBAFormat,
-    type: HRT.hdr ? THREE.HalfFloatType : THREE.UnsignedByteType, depthBuffer: false, stencilBuffer: false }); t.texture.generateMipmaps = false; return t; };
-  HRT.cur = mk(THREE.NearestFilter); HRT.hist[0] = mk(THREE.LinearFilter); HRT.hist[1] = mk(THREE.LinearFilter);
-  HRT.w = w; HRT.h = h; HRT.reset = true; HRT.ri = 0;
+  const t = new THREE.WebGLRenderTarget(w, h, { minFilter: THREE.NearestFilter, magFilter: THREE.NearestFilter, format: THREE.RGBAFormat,
+    type: HRT.hdr ? THREE.HalfFloatType : THREE.UnsignedByteType, depthBuffer: false, stencilBuffer: false });
+  t.texture.generateMipmaps = false;
+  HRT.cur = t; HRT.w = w; HRT.h = h;
 }
 function hrtDispose(keepMat) {
-  for (const k of ['cur']) if (HRT[k]) { HRT[k].dispose(); HRT[k] = null; }
-  for (let i = 0; i < 2; i++) if (HRT.hist[i]) { HRT.hist[i].dispose(); HRT.hist[i] = null; }
+  if (HRT.cur) { HRT.cur.dispose(); HRT.cur = null; }
   HRT.w = HRT.h = 0;
   if (!keepMat) { try { GFXB.mComp.uniforms.hrtOn.value = 0; } catch (e) {} }
 }
 
-// ---------- 동적 품질: 카메라 움직임 감지 → 이동/정지 모드 ----------
+// ---------- 높이장(레이트레이싱 가속구조) 확보: 리얼리스틱 모드는 RGS 것을 공유, 시네마틱 모드는 자체 생성 ----------
+function hrtHF() {
+  const g = (typeof RGS !== 'undefined' && RGS.on && RGS.gfx) ? RGS.gfx : null;
+  const sh = g && g.hybrid && g.hybrid.rt;
+  if (sh && sh.ok && sh.built) return sh;
+  if (HRT.hfFail) return null;
+  const hide = [GFX.sky, (typeof GFXS !== 'undefined') ? GFXS.mesh : null, (typeof GFX2 !== 'undefined') ? GFX2.proxy2 : null].filter(o => o && o.visible);   // 하늘 돔 등이 높이장에 찍히지 않게
+  try {
+    if (!HRT.hf) HRT.hf = new RGSRT({ renderer, scene, camera, _pass: gfxPass });
+    hide.forEach(o => { o.visible = false; });
+    HRT.hf.update();
+  } catch (e) { HRT.hfFail = true; HRT.hf = null; console.warn('[HRT] 높이장 생성 실패 → 환경 반사만 사용', e); return null; }
+  finally { hide.forEach(o => { o.visible = true; }); }
+  return HRT.hf && HRT.hf.built ? HRT.hf : null;
+}
+
+// ---------- 동적 품질: 프레임 시간이 길어지면 반사 버퍼 해상도만 낮춘다 (결과는 항상 그 프레임 단독 계산) ----------
 function hrtDecide() {
   const now = performance.now(), dt = HRT.lastT ? Math.min(100, now - HRT.lastT) : 16.7; HRT.lastT = now;
   HRT.dtEma += (dt - HRT.dtEma) * 0.05;
-  // 성능 방어: 프레임 시간이 20ms(50fps)를 넘기 시작하면 예산을 점진적으로 줄여 최소 45%까지
-  HRT.perf = Math.min(1, Math.max(0.45, 1 - (HRT.dtEma - 20) / 30));
-  camera.getWorldDirection(HRT.fwd);
-  const dp = camera.position.distanceTo(HRT.prevPos), da = Math.acos(Math.min(1, Math.max(-1, HRT.fwd.dot(HRT.prevFwd))));
-  HRT.prevPos.copy(camera.position); HRT.prevFwd.copy(HRT.fwd);
-  const m = dp + da * 30.0;                       // 이동(m) + 회전(rad×30) 을 하나의 '움직임 크기'로 합산
-  HRT.motion = m;
-  if (m > 0.04) HRT.still = 0; else if (m < 0.012) HRT.still++;   // 히스테리시스: 미세 흔들림은 상태 유지
-  const converge = HRT.still >= HRT.settleFrames;
-  const P = HRT.perf, o = {};
-  if (converge) {                                  // 정지: 고해상도 수렴
-    const n = HRT.still - HRT.settleFrames;
-    o.mode = 'still'; o.scale = HRT.scaleStill * (P < 0.7 ? 0.85 : 1);
-    o.ssr = Math.round(40 * P); o.rt = Math.round(72 * P); o.dist = 1e6; o.rough = 0.14;
-    o.alpha = Math.max(1 / HRT.maxAccum, 1 / (n + 1)); o.gamma = 2.0;
-  } else {                                         // 이동: 저해상도 · 짧은 광선 · 거울 반사(노이즈 없음)
-    o.mode = 'move'; o.scale = HRT.scaleMove * (P < 0.7 ? 0.8 : 1);
-    o.ssr = Math.round(26 * P); o.rt = Math.round(40 * P); o.dist = 1e6; o.rough = 0.0;
-    o.alpha = HRT.still > 0 ? 0.30 : 0.50; o.gamma = 0.9;
-  }
-  HRT.mode = o.mode; HRT.stats = o; return o;
+  HRT.perf = Math.min(1, Math.max(0.5, 1 - (HRT.dtEma - 20) / 30));
+  const o = { scale: HRT.scale * (HRT.perf < 0.7 ? 0.8 : 1) };
+  HRT.stats = o; return o;
 }
 
-// 합성 직전 호출: ① 반사 패스 → ② 템포럴 패스 → 합성 유니폼에 결과 연결
+// 합성 직전 호출: 레이트레이싱 반사 패스 1회 → 합성 유니폼에 결과 연결 (히스토리/디노이저 없음)
 function hrtRender(u, W, H) {
   if (!HRT.enabled || !GFX2.gb) { u.hrtOn.value = 0; return; }
   if (!HRT.mRefl) hrtBuildMaterials(u);
   const o = hrtDecide();
   const w = Math.max(8, Math.round(W * o.scale)), h = Math.max(8, Math.round(H * o.scale));
-  if (!HRT.cur || Math.abs(w - HRT.w) > 2 || Math.abs(h - HRT.h) > 2) { hrtAlloc(w, h); HRT.scale = o.scale; }
+  if (!HRT.cur || Math.abs(w - HRT.w) > 2 || Math.abs(h - HRT.h) > 2) hrtAlloc(w, h);
   HRT.frame = (HRT.frame + 1) % 4096;
-  const ru = HRT.mRefl.uniforms;
-  ru.hrtFrame.value = HRT.frame; ru.hrtSteps.value = Math.max(8, o.ssr); ru.hrtMaxDist.value = o.dist; ru.hrtRough.value = o.rough;
+  const ru = HRT.mRefl.uniforms, hf = hrtHF();
+  HRT.hasHF = !!hf; ru.hfOn.value = hf ? 1 : 0;
+  if (hf) hf.bind(ru);
+  ru.hrtGY.value = (typeof GROUND_Y === 'number') ? GROUND_Y : 0;
+  ru.hrtGlow.value = (window.__winGlow && window.__winGlow.value) || 0;
   ru.hrtEnc.value = HRT.hdr ? 1 : 0.25; ru.hrtMaxL.value = HRT.hdr ? 6 : 4;
-  gfxPass(HRT.mRefl, HRT.cur);                                   // ① 반사 (저해상도)
-  const rd = HRT.hist[HRT.ri], wr = HRT.hist[1 - HRT.ri], tu = HRT.mTemp.uniforms;
-  tu.tCur.value = HRT.cur.texture; tu.tHist.value = rd.texture; tu.texel.value.set(1 / HRT.w, 1 / HRT.h);
-  tu.hrtAlpha.value = o.alpha; tu.hrtGamma.value = o.gamma; tu.hrtReset.value = HRT.reset ? 1 : 0;
-  gfxPass(HRT.mTemp, wr);                                        // ② 시간적 디노이즈 (결과는 다음 프레임의 히스토리가 된다)
-  HRT.ri = 1 - HRT.ri; HRT.reset = false;
-  u.tRefl.value = wr.texture; u.hrtSize.value.set(HRT.w, HRT.h); u.hrtEnc.value = HRT.hdr ? 1 : 0.25; u.hrtOn.value = 1;
+  gfxPass(HRT.mRefl, HRT.cur);                                   // 레이트레이싱 반사 (이 프레임 단독 결과)
+  u.tRefl.value = HRT.cur.texture; u.hrtSize.value.set(HRT.w, HRT.h); u.hrtEnc.value = HRT.hdr ? 1 : 0.25; u.hrtOn.value = 1;
 }
 window.HRT = HRT;   // 콘솔에서 HRT.enabled=false / HRT.scaleStill=0.6 등으로 즉시 조절 가능
 
@@ -15666,7 +15637,7 @@ RealisticCityEnvironment.DEFAULTS = {
   envSize: 256, envBuildings: 420, envInterval: 6, pmrem: true, cityGlow: 0.35, exposure: 1.0, timeOfDay: 18.5,
   atmosphere: 'internal',      // 'internal' = 모듈이 라이트/안개/배경을 직접 구동 · 'external' = 게임이 구동(모듈은 읽기만)
   autoEnable: true, forceShadows: true, sunLight: null, hemiLight: null, getSunDirection: null, getGroundY: null, onProgress: null,
-  post: { enabled: true, hdr: true, msaa: 4, ssao: true, ssr: true, bloom: true, contact: true },
+  post: { enabled: true, hdr: true, msaa: 4, ssao: true, ssr: false, bloom: true, contact: true },
   shadows: { enabled: true, pcss: true, searchTaps: 12, filterTaps: 20, maxPenumbra: 12, contactLen: 6, contactSteps: 20, contactStrength: 0.6, contactThick: 1.2, fadeNear: 90, fadeFar: 240 },
   bloom: { strength: 0.55, radius: 0.55, threshold: 1.0 },
   ssao: { kernelRadius: 4.5, minDistance: 0.00006, maxDistance: 0.0025, strength: 0.9, scale: 0.6, fadeNear: 90, fadeFar: 260 },
@@ -15917,10 +15888,9 @@ if (typeof module !== 'undefined' && module.exports) module.exports = RealisticC
     const anchor = document.getElementById('btn-gfx-quality'); if (!anchor) return;
     const host = anchor.closest('.settings-section'); if (!host) return;
     const sec = document.createElement('div'); sec.className = 'settings-section';
-    sec.innerHTML = '<span class="settings-label">시네마틱 도시 환경 (RCE) — 절차적 PBR 텍스처 · 젖은 도로 · SSAO · SSR · 블룸</span>' +
+    sec.innerHTML = '<span class="settings-label">시네마틱 도시 환경 (RCE) — 절차적 PBR 텍스처 · 젖은 도로 · SSAO · 블룸</span>' +
       '<button class="assist-toggle-btn" id="rce-on">RCE: ON</button>' +
       '<button class="assist-toggle-btn" id="rce-ssao" style="margin-top:6px;">SSAO: ON</button>' +
-      '<button class="assist-toggle-btn" id="rce-ssr" style="margin-top:6px;">젖은 노면 반사(SSR): ON</button>' +
       '<button class="assist-toggle-btn" id="rce-bloom" style="margin-top:6px;">블룸: ON</button>' +
       '<button class="assist-toggle-btn" id="rce-rts" style="margin-top:6px;">레이 트레이싱 그림자: ON</button>' +
       '<button class="assist-toggle-btn" id="rce-sun1" style="margin-top:6px;">광원: 태양 하나만: ON</button>' +
@@ -15930,13 +15900,12 @@ if (typeof module !== 'undefined' && module.exports) module.exports = RealisticC
     const bind = (id, fn) => $(id).addEventListener('pointerdown', (e) => { e.preventDefault(); e.stopPropagation(); fn(); uiSync(); });
     bind('rce-on', () => setOn(!S.on));
     bind('rce-ssao', () => { S.ssao = !S.ssao; save(); if (rce) rce.setEffect('ssao', S.ssao); });
-    bind('rce-ssr', () => { S.ssr = !S.ssr; save(); if (rce) rce.setEffect('ssr', S.ssr); });
     bind('rce-bloom', () => { S.bloom = !S.bloom; save(); if (rce) rce.setEffect('bloom', S.bloom); });
     bind('rce-sun1', () => { S.sun1 = !S.sun1; save(); if (!S.sun1) restoreLights(); });
     bind('rce-rts', () => { S.rts = !S.rts; save(); if (rce && rce.active) rce.setRayShadows(S.rts); else if (rce) rce.opt.shadows.enabled = S.rts; });
     uiSync = () => {
       const t = (id, label, v) => { const b = $(id); if (b) { b.textContent = label + ': ' + (v ? 'ON' : 'OFF'); b.classList.toggle('off', !v); } };
-      t('rce-on', 'RCE 시네마틱 환경', S.on && !(rce && rce.failed)); t('rce-ssao', 'SSAO', S.ssao); t('rce-ssr', '젖은 노면 반사(SSR)', S.ssr); t('rce-bloom', '블룸', S.bloom); t('rce-rts', '레이 트레이싱 그림자', S.rts); t('rce-sun1', '광원: 태양 하나만', S.sun1);
+      t('rce-on', 'RCE 시네마틱 환경', S.on && !(rce && rce.failed)); t('rce-ssao', 'SSAO', S.ssao); t('rce-bloom', '블룸', S.bloom); t('rce-rts', '레이 트레이싱 그림자', S.rts); t('rce-sun1', '광원: 태양 하나만', S.sun1);
       const i = $('rce-info'); if (i) i.textContent = !rce ? '' : (!rce.ready ? '텍스처 생성 중…' : (rce.failed ? '후처리 오류 → 기존 렌더러 사용 중' : (rce.composer ? '' : '후처리 스크립트 없음 — 텍스처/머티리얼만 적용')));
     };
     uiSync();
@@ -15948,7 +15917,7 @@ if (typeof module !== 'undefined' && module.exports) module.exports = RealisticC
     rce = window.RCE = new RealisticCityEnvironment(scene, renderer, camera, {
       atmosphere: 'external',                      // 라이트/안개/배경은 게임(LUX)이 구동 → 모듈은 읽어서 하늘·반사만 일치
       textureSize: mobile ? 1024 : 2048, facadeCellPx: mobile ? 16 : 32, envSize: mobile ? 128 : 256, envBuildings: mobile ? 220 : 420,
-      post: { enabled: true, hdr: true, msaa: mobile ? 0 : 4, ssao: !mobile, ssr: !mobile, bloom: true, contact: !mobile },
+      post: { enabled: true, hdr: true, msaa: mobile ? 0 : 4, ssao: !mobile, ssr: false, bloom: true, contact: !mobile },
       shadows: { enabled: S.rts, searchTaps: mobile ? 8 : 12, filterTaps: mobile ? 12 : 20, maxPenumbra: mobile ? 8 : 12, contactSteps: mobile ? 12 : 20 },
       ssao: { scale: 0.6 }, rain: { particles: false },   // 비 입자는 게임의 LUXR 이 담당
       forceShadows: false, autoEnable: false,
@@ -15957,7 +15926,7 @@ if (typeof module !== 'undefined' && module.exports) module.exports = RealisticC
     queue.forEach(sh => rce.patchBuildingShader(sh)); queue = [];
     buildUI();
     rce.init().then(() => {
-      rce.setEffect('ssao', S.ssao && !mobile); rce.setEffect('ssr', S.ssr && !mobile); rce.setEffect('bloom', S.bloom);
+      rce.setEffect('ssao', S.ssao && !mobile); rce.setEffect('bloom', S.bloom);
       if (S.on) setOn(true); else uiSync();
       const iv = setInterval(() => { if (patchGround() || ++gTries > 90) clearInterval(iv); }, 2000);
     }).catch(e => { console.warn('RCE init 실패', e); if (rce) rce.failed = true; uiSync(); });
