@@ -2973,7 +2973,7 @@ function nycPickFamily(H, A, cat, seed, nT) {
   else if (H >= 60) { if (cat === 0) { g = 0.5; d = 0.45; } else if (cat === 1) { g = 0.15; d = 0.5; } else { g = 0.12; d = 0.28; } }
   else if (H >= 25) { if (cat === 0) { g = 0.3; d = 0.45; } else if (cat === 1) { g = 0.15; d = 0.30; } else { g = 0.05; d = 0.20; } }
   else { if (cat === 0) { g = 0.2; d = 0.3; } else if (cat === 1) { g = 0.05; d = 0.10; } else { g = 0.03; d = 0.10; } }
-  g *= 0.5;   // v27: 외부 매핑(반사) 통유리 건물 수를 절반 수준으로 — 줄어든 만큼 석조/오피스 양식으로 돌아간다
+  g *= 0.9;   // v28: 창문 반사가 다시 켜졌으므로 통유리 건물 비중을 거의 원래대로 복원
   if (nT >= 3 && H >= 60) g *= 0.4;                       // 계단식 세트백 타워는 아르데코 쪽으로
   if (H >= 45) return seed < Math.max(0.25, g / (g + d)) ? 0 : 1;   // 고층: 벽돌 블록 대신 유리 커튼월/석조
   return seed < g ? 0 : (seed < g + d ? 1 : 2);
@@ -3604,17 +3604,21 @@ void facParams(float sid, float seed, float H, float cat){
     float ribbon = (H >= 38.0 && v2 < (cat < 0.5 ? 0.45 : 0.28)) ? 1.0 : 0.0;
     if (ribbon > 0.5) {
       gRib = 1.0; pBW = 1.8 + 0.6 * r2; pFH = 3.7 + 0.4 * r3; pWW = pBW - 0.40; pSill = pFH * 0.40; pWH = pFH * 0.50; pCorn = 0.35; gStone = 0.0;
-      if (v < 0.50) gWC = vec3(0.80, 0.79, 0.75);        // 흰 프리캐스트
-      else if (v < 0.80) gWC = vec3(0.67, 0.68, 0.68);   // 연회색
-      else gWC = vec3(0.74, 0.71, 0.64);                 // 크림
+      if (v < 0.34) gWC = vec3(0.80, 0.79, 0.75);        // 흰 프리캐스트
+      else if (v < 0.62) gWC = vec3(0.67, 0.68, 0.68);   // 연회색
+      else if (v < 0.82) gWC = vec3(0.74, 0.71, 0.64);   // 크림
+      else gWC = vec3(0.48, 0.50, 0.53);                 // 짙은 회색 프리캐스트
       gAC = gWC * 0.90; gGC = vec3(0.04, 0.06, 0.09);
     } else {
       pBW = 2.6 + 0.6 * r2; pFH = 3.6 + 0.6 * r3; pWW = 0.95 + 0.35 * r4; pWH = 1.7 + 0.3 * r1; pSill = 0.85; pCorn = 0.9 + 0.8 * r3; gStone = 1.0;
-      if (v < 0.28) gWC = vec3(0.74, 0.67, 0.54);        // 석회암 베이지
-      else if (v < 0.50) gWC = vec3(0.60, 0.61, 0.62);   // 회색 석조
-      else if (v < 0.72) gWC = vec3(0.70, 0.58, 0.43);   // 황갈
-      else if (v < 0.88) gWC = vec3(0.49, 0.50, 0.52);   // 짙은 회색
-      else gWC = vec3(0.55, 0.45, 0.39);                 // 적갈 석조
+      if (v < 0.17) gWC = vec3(0.74, 0.67, 0.54);        // 석회암 베이지
+      else if (v < 0.37) gWC = vec3(0.60, 0.61, 0.62);   // 회색 석조
+      else if (v < 0.50) gWC = vec3(0.70, 0.58, 0.43);   // 황갈
+      else if (v < 0.64) gWC = vec3(0.49, 0.50, 0.52);   // 짙은 회색
+      else if (v < 0.77) gWC = vec3(0.55, 0.45, 0.39);   // 적갈 석조
+      else if (v < 0.88) gWC = vec3(0.36, 0.38, 0.41);   // 차콜(짙은 청회색)
+      else if (v < 0.95) gWC = vec3(0.80, 0.78, 0.72);   // 밝은 크림/백색 석회
+      else gWC = vec3(0.45, 0.50, 0.47);                 // 회녹색 석재
       gWC *= 0.94 + 0.12 * v2;
       gAC = vec3(0.30, 0.32, 0.34) * (0.9 + 0.2 * v3); gGC = vec3(0.08, 0.11, 0.15);
     }
@@ -3740,6 +3744,30 @@ vec3 vZone(float y, float H, float seed, float fam){
   float belt = (1.0 - smoothstep(0.45, 0.95, bd)) * step(3.0, y) * step(1.0, ti);            // 단 경계 벨트 코스
   mul *= 1.0 - belt * (fam < 0.5 ? 0.14 : 0.24);
   return mul;
+}
+
+// ---- v28: 유리 거울 반사 — 하늘 그라데이션 + 구름 + 태양 반사 + 맞은편 건물 스카이라인 (실시간 광선 추적 없이 어느 품질에서나 보이는 반사) ----
+// R = 월드 반사 방향, hz = 지평선(안개) 색, sunD = 태양 방향(월드), day = 낮 비율, oc = 흐림 정도. 판(pane)마다 기울기를 달리해 패널별 반사 차이(오일캐닝)를 만든다.
+vec3 glassMirror(vec3 R, vec2 cid, float seed, float fam, vec3 hz, vec3 sunD, float day, float oc, float t){
+  vec2 pr = vec2(h21(cid + 3.1), h21(cid.yx + 7.7)) - 0.5;
+  R = normalize(R + vec3(pr.x, pr.y * 0.6, -pr.x * 0.5) * (fam < 0.5 ? 0.11 : 0.05));
+  vec3 zen = clamp(hz * vec3(0.55, 0.80, 1.30), 0.0, 1.0);
+  zen = mix(zen, hz * 0.85, oc);
+  float up = max(R.y, 0.0);
+  vec3 sky = mix(hz * 1.05, zen, pow(up, 0.45));
+  if (R.y > 0.02) {
+    vec2 cp = R.xz / (R.y + 0.18) * 1.3 + vec2(t * 0.004, seed * 5.0);
+    float cl = smoothstep(0.50 - 0.20 * oc, 0.80, fbm(cp));
+    sky = mix(sky, vec3(0.80 + 0.20 * day), cl * (0.55 + 0.40 * oc) * smoothstep(0.02, 0.25, R.y));
+  }
+  float az = atan(R.z, R.x);
+  float e = 0.02 + 0.40 * pow(vn(vec2(az * 5.0, seed * 9.0)), 1.6) + 0.15 * vn(vec2(az * 23.0, 1.0));   // 맞은편 건물의 앙각
+  float bld = 1.0 - smoothstep(e - 0.015, e + 0.015, R.y);
+  vec3 bc = hz * 0.38 * (0.70 + 0.60 * vn(vec2(az * 40.0, R.y * 25.0)));
+  vec3 col = mix(sky, bc, bld);
+  float sd = max(dot(R, sunD), 0.0);
+  col += vec3(1.0, 0.92, 0.78) * (pow(sd, 400.0) * 6.0 + pow(sd, 20.0) * 0.25) * day * (1.0 - oc) * (1.0 - 0.85 * bld);
+  return col * mix(0.35, 1.0, day);
 }
 
 // ---- 1층 상가: h = 돌출, m = (쇼윈도 유리, 문설주/창틀, 기단·기둥, 출입문), m2 = (간판, 어닝, 셔터, 네온) ----
@@ -4049,7 +4077,12 @@ void shopCell(float u, float y, float w, float gH, float SW, out float h, out ve
       vec2 pane_ = ground ? vec2(max(SW - 0.8, 1.0), 2.4) : (pFam < 0.5 ? vec2(max(pBW - 0.11, 0.5), max(pFH - pSill, 0.5)) : vec2(pWW, pWH));
       float bay_ = ground ? SW : pBW;
       vec3 gE_ = wxGlass(wn, vv, T3, uvW, pane_, bay_, cellId + seed * 1.37, lit, lc, blind, cdist, w, ground ? 1.0 : 0.0);
-      emi += gE_ * gls * uWinQ;
+      vec3 Rg_ = reflect(vv, wn); float ndv_ = clamp(dot(wn, -vv), 0.0, 1.0);
+      vec3 mir_ = glassMirror(Rg_, cellId + seed * 1.37, seed, pFam, fogColor, Lw, clamp(uWxDay, 0.0, 1.0), uWxOc, uTime);
+      mir_ *= mix(vec3(1.0), gGC / max(max(gGC.r, gGC.g), max(gGC.b, 0.02)), 0.45);          // 유리 색조가 반사에 살짝 물들게
+      float Fm_ = (pFam < 0.5 ? mix(0.42, 1.0, pow(1.0 - ndv_, 3.0)) : mix(0.12, 1.0, pow(1.0 - ndv_, 4.0))) * (ground ? 0.5 : 1.0);
+      Fm_ *= mix(1.0, 0.45, lit * (1.0 - clamp(uWxDay, 0.0, 1.0)));                          // 밤에 켜진 창은 실내 불빛이 우세
+      emi += mix(gE_, mir_, Fm_) * gls * uWinQ;
     }
 #endif
     {   // v25: 구멍창 안쪽 AO — 상단(린텔 그림자)·좌우 측벽 쪽을 어둡게, 하단(창턱)은 그대로. wxGlass 는 그대로 두고 결과 방출광에만 곱한다
@@ -10322,7 +10355,7 @@ function gfxInit() {
   sunLight.target.position.set(0, 0, 0); scene.add(sunLight.target);
   try { wglInit(); } catch (e) { console.warn("windowGlow", e); }
   gfxCreateSky(); gfxShadowInit(); gfxBloomInit();
-  let q = window.__LITE ? 'medium' : (window.__IPAD ? 'medium' : (GFX_MOBILE ? 'ultra' : 'realistic'));   // [DEVICE] iPad 모드 기본 '보통' (저장된 설정이 있으면 그쪽 우선) try { const sv = localStorage.getItem('gfxQuality'); if (sv) q = sv; if (!GFX_MOBILE && !window.__LITE && !localStorage.getItem('rgsMig1')) { localStorage.setItem('rgsMig1', '1'); if (!sv || sv === 'cinema' || sv === 'ultra') q = 'realistic'; } } catch (e) {}
+  let q = window.__LITE ? 'medium' : (window.__IPAD ? 'medium' : (GFX_MOBILE ? 'cinema' : 'realistic'));   // [DEVICE] iPad 모드 기본 '보통' (저장된 설정이 있으면 그쪽 우선) try { const sv = localStorage.getItem('gfxQuality'); if (sv) q = sv; if (!GFX_MOBILE && !window.__LITE && !localStorage.getItem('rgsMig1')) { localStorage.setItem('rgsMig1', '1'); if (!sv || sv === 'cinema' || sv === 'ultra') q = 'realistic'; } } catch (e) {}
   if (window.__LITE && (q === 'ultra' || q === 'cinema' || q === 'realistic')) q = 'high';
   gfxSetQuality(q);
   gfxAfterWeather(currentWeatherMode);
