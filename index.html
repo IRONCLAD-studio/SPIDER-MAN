@@ -3351,7 +3351,7 @@ function nmWallInit() {
   if (NM_WALL.U) return;
   NM_WALL.U = {
     uWinQ: window.__winQ = { value: 1.0 }, uWinGlow: window.__winGlow = { value: vfxGlowValue() },
-    uWinFar: window.__winFar = { value: 455.0 }, uGlassR: { value: 0.0 }
+    uWinFar: window.__winFar = { value: 455.0 }, uGlassR: { value: 1.0 }
   };
   NM_WALL.FC = `varying vec3 vWP; varying vec3 vLP; varying vec3 vCP; varying vec2 vAnc; flat varying vec2 vWn; varying vec4 vSty; varying vec4 vTop; varying vec2 vTr;
 uniform float uWinQ; uniform float uWinGlow; uniform float uWinFar; uniform float uTime;
@@ -3721,6 +3721,27 @@ void fcell(float u, float y, float w, out float h, out vec4 m){
   }
 }
 
+// ---- v26: 높이 구역 색 변화 — 1층~꼭대기가 같은 한 장짜리 텍스처로 보이지 않게 기단 / 몸통 단(tier) / 벨트 코스 / 상층부를 나눈다 ----
+// 반환 rgb = 벽·스팬드럴 색 배율, gl = 유리 색 배율. 창 마스크는 건드리지 않는다(색만 변경).
+vec3 vZoneG = vec3(1.0);
+vec3 vZone(float y, float H, float seed, float fam){
+  float hs = max(H, 30.0);
+  float nT = 3.0 + floor(gh(1.0, seed + 5.0) * 3.0) + min(floor(hs / 80.0), 3.0);          // 몸통 단 수 3~9
+  float tf = clamp(y / hs, 0.0, 1.0) * nT, ti = floor(tf), tfr = fract(tf);
+  float tr = gh(ti, seed * 3.7 + 1.0) - 0.5;                                                 // 단별 난수 -0.5~0.5
+  vec3 mul = vec3(1.0 + 0.30 * tr, 1.0 + 0.17 * tr, 1.0 - 0.14 * tr);                        // 단마다 따뜻/차가운 쪽으로 살짝 이동
+  vZoneG = vec3(1.0 - 0.30 * tr, 1.0 + 0.05 * tr, 1.0 + 0.42 * tr);                          // 유리 색조·밝기도 단마다 다르게
+  float podium = (1.0 - smoothstep(0.10 * hs + 6.0, 0.10 * hs + 14.0, y)) * step(55.0, H);   // 기단(저층부)
+  mul *= mix(vec3(1.0), vec3(0.84, 0.80, 0.76), podium * (fam < 0.5 ? 0.6 : 1.0));
+  vZoneG *= mix(1.0, 0.8, podium);
+  float crown = smoothstep(0.84 * hs, 0.97 * hs, y) * step(90.0, H) * step(0.5, fam);        // 상층부(밝은 석재)
+  mul *= mix(vec3(1.0), vec3(1.09, 1.08, 1.05), crown);
+  float bd = min(tfr, 1.0 - tfr) * hs / nT;                                                  // 단 경계까지 거리(m)
+  float belt = (1.0 - smoothstep(0.45, 0.95, bd)) * step(3.0, y) * step(1.0, ti);            // 단 경계 벨트 코스
+  mul *= 1.0 - belt * (fam < 0.5 ? 0.14 : 0.24);
+  return mul;
+}
+
 // ---- 1층 상가: h = 돌출, m = (쇼윈도 유리, 문설주/창틀, 기단·기둥, 출입문), m2 = (간판, 어닝, 셔터, 네온) ----
 void shopCell(float u, float y, float w, float gH, float SW, out float h, out vec4 m, out vec4 m2){
   float lobby = step(6.0, gH);
@@ -3766,6 +3787,10 @@ void shopCell(float u, float y, float w, float gH, float SW, out float h, out ve
     float code = floor(vSty.w * 255.0 + 0.5) / 16.0; gShopT = mod(code, 4.0); float cat = floor(code / 4.0);
     facParams(sid, seed, H, cat);
     float y = vWP.y - baseY;
+    if (sid < 7.5 && H > 25.0) {   // v26: 랜드마크는 제외, 일반 건물만 높이 구역 적용
+      vec3 zm = vZone(y, H, seed, pFam);
+      gWC *= zm; gAC *= mix(vec3(1.0), zm, 0.75); gGC *= vZoneG;
+    }
     if (cdist > uWinFar) {
       // 원거리: 평균색만
       vec3 avg = mix(gWC, gGC * 1.5, pFam < 0.5 ? 0.78 : 0.34);
@@ -12628,7 +12653,7 @@ function hrtBuildMaterials(u) {
         p += Rj * stepL * ign(gl_FragCoord.xy + hrtFrame * 2.71);                  // 스텝 시작 지터(밴딩 제거)
         for (int i = 0; i < 40; i++) {
           if (float(i) >= hrtSteps) break;                                         // 동적 스텝 예산
-          pp = p; p += Rj * stepL; stepL *= 1.06;                                   // 점점 커지는 스텝(근거리 정밀, 원거리 빠르게)
+          pp = p; p += Rj * stepL; stepL *= 1.12;                                   // 점점 커지는 스텝(근거리 정밀, 원거리 빠르게)
           vec3 dd0 = p - vp; if (dot(dd0, dd0) > hrtMaxDist * hrtMaxDist || p.z > -0.3) break;   // ★ Max Ray Distance
           vec2 su = proj(p); if (su.x < 0.0 || su.x > 1.0 || su.y < 0.0 || su.y > 1.0) break;
           float tr; float Ds = gDepth(su, tr); float diff = (-p.z) - Ds;           // diff > 0 : 광선이 표면 뒤로 넘어감
@@ -12666,7 +12691,7 @@ function hrtBuildMaterials(u) {
       vec3 rc = mix(skyC, hitCol, hit);
       float w = clamp(refl * mix(0.7, 1.0, fres) * 1.3, 0.0, 0.95);
       if (gfl < 0.5) { float disc = max(max(abs(Dl - D), abs(Dr - D)), max(abs(Du - D), abs(Dd - D))) / max(D, 1.0); w *= 1.0 - smoothstep(0.015, 0.05, disc); }
-      w *= 1.0 - smoothstep(600.0, 1300.0, D);
+      w *= 1.0 - smoothstep(1900.0, 2150.0, D);
       // 사전곱(premultiplied) 저장: 반사 없는 이웃과 섞여도 색이 번지지 않는다. hrtEnc는 8비트 폴백용 스케일.
       gl_FragColor = vec4(min(rc, vec3(hrtMaxL)) * w * hrtEnc, w);
     }`;
@@ -12674,7 +12699,7 @@ function hrtBuildMaterials(u) {
     uniforms: { tScene: u.tScene, tG: u.tG, tEnv: u.tEnv, gsize: u.gsize, tanHalf: u.tanHalf, aspect: u.aspect, gfl: u.gfl, hasEnv: u.hasEnv,
       wet: u.wet, fogK: u.fogK, sunI: u.sunI, camWorld: u.camWorld, camPos: u.camPos,
       fogCol: u.fogCol, sunDirW: u.sunDirW, sunCol: u.sunCol, skyTop: u.skyTop, skyHor: u.skyHor,
-      hrtFrame: { value: 0 }, hrtSteps: { value: 32 }, hrtMaxDist: { value: 300 },
+      hrtFrame: { value: 0 }, hrtSteps: { value: 32 }, hrtMaxDist: { value: 1e6 },
       hrtRough: { value: 0 }, hrtEnc: { value: 1 }, hrtMaxL: { value: 6 } } });
 
   // ---------- 시간적 디노이저 ----------
@@ -12748,11 +12773,11 @@ function hrtDecide() {
   if (converge) {                                  // 정지: 고해상도 수렴
     const n = HRT.still - HRT.settleFrames;
     o.mode = 'still'; o.scale = HRT.scaleStill * (P < 0.7 ? 0.85 : 1);
-    o.ssr = Math.round(40 * P); o.rt = Math.round(72 * P); o.dist = 420; o.rough = 0.14;
+    o.ssr = Math.round(40 * P); o.rt = Math.round(72 * P); o.dist = 1e6; o.rough = 0.14;
     o.alpha = Math.max(1 / HRT.maxAccum, 1 / (n + 1)); o.gamma = 2.0;
   } else {                                         // 이동: 저해상도 · 짧은 광선 · 거울 반사(노이즈 없음)
     o.mode = 'move'; o.scale = HRT.scaleMove * (P < 0.7 ? 0.8 : 1);
-    o.ssr = Math.round(26 * P); o.rt = Math.round(40 * P); o.dist = 220; o.rough = 0.0;
+    o.ssr = Math.round(26 * P); o.rt = Math.round(40 * P); o.dist = 1e6; o.rough = 0.0;
     o.alpha = HRT.still > 0 ? 0.30 : 0.50; o.gamma = 0.9;
   }
   HRT.mode = o.mode; HRT.stats = o; return o;
