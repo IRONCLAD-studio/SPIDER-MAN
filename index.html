@@ -2552,7 +2552,7 @@ canvas { display: block; width: 100%; height: 100%; }
     <header class="st-brand">
       <h1 class="st-title"><span>Manhattan 1:1</span><span>Web-Swing</span></h1>
       <p class="st-sub">실제 크기의 맨해튼 위를 거미줄로 날아다니세요.</p>
-      <span id="game-version" class="st-ver">v46 · 레이트레이싱 반사(1프레임) · SSR 제거</span>
+      <span id="game-version" class="st-ver">v47 · 통유리 레이트레이싱 반사(1프레임) · SSR 제거</span>
     </header>
 
     <nav class="st-menu" aria-label="메인 메뉴">
@@ -4413,7 +4413,7 @@ function nmMakeGMat(useFloat) {
   g.onBeforeCompile = (sh) => {
     nmWallOBC(sh);
     sh.fragmentShader = sh.fragmentShader.replace('#include <dithering_fragment>', `
-      { float rf_ = clamp(vfxWin * uWinQ * uGlassR, 0.0, 1.0); vec3 vP_ = -vViewPosition; float vD_ = vViewPosition.z;
+      { float rf_ = pFam < 0.5 ? clamp(vfxWin * uWinQ * uGlassR, 0.0, 1.0) : 0.0; vec3 vP_ = -vViewPosition; float vD_ = vViewPosition.z;
 #ifdef GFX2_F
         vec3 c_ = cross(dFdx(vP_), dFdy(vP_)); float l_ = length(c_); vec3 n_ = l_ > 1e-9 ? c_ / l_ : vec3(0.0, 0.0, 1.0); if (dot(n_, vP_) > 0.0) n_ = -n_;
         vec3 a_ = n_ / (abs(n_.x) + abs(n_.y) + abs(n_.z)); vec2 e_ = a_.xy; if (a_.z < 0.0) e_ = (1.0 - abs(e_.yx)) * vec2(e_.x >= 0.0 ? 1.0 : -1.0, e_.y >= 0.0 ? 1.0 : -1.0);
@@ -12846,7 +12846,7 @@ function vfxSkylineMesh(mode) {
 // [v46] 반사 = 월드 공간 레이트레이싱(건물 높이장 계층 가속구조) · 매 프레임 독립 계산(1프레임) — SSR/템포럴 누적 없음
 const HRT = {
   enabled: true,
-  scale: (typeof GFX_MOBILE !== 'undefined' && GFX_MOBILE) ? 0.5 : 0.75,   // 반사 버퍼 해상도 비율(고정). 누적/수렴이 없으므로 이동 중에도 같은 품질
+  scale: (typeof GFX_MOBILE !== 'undefined' && GFX_MOBILE) ? 0.4 : 0.6,   // 반사 버퍼 해상도 비율(고정). 누적/수렴이 없으므로 이동 중에도 같은 품질
   w: 0, h: 0, cur: null, mRefl: null, hdr: false,
   frame: 0, lastT: 0, dtEma: 16.7, perf: 1,
   hf: null, hfFail: false, hasHF: false,
@@ -12872,7 +12872,7 @@ function hrtBuildMaterials(u) {
     uniform sampler2D tG; uniform samplerCube tEnv;
     uniform highp sampler2D tH0, tH1, tH2, tH3, tH4;       // 건물 높이장 + 최대값 피라미드(레이트레이싱 가속구조)
     uniform vec2 gsize, uHFo; uniform vec4 uHFp;
-    uniform float tanHalf, aspect, gfl, hasEnv, wet, sunI, hrtEnc, hrtMaxL, hfOn, hrtGY, hrtGlow;
+    uniform float tanHalf, aspect, gfl, hasEnv, wet, sunI, hrtEnc, hrtMaxL, hfOn, hrtGY, hrtGlow, hrtIters;
     uniform mat4 camWorld; uniform vec3 camPos, fogCol, sunDirW, sunCol, skyTop, skyHor;
     varying vec2 vUv;
     ${HRT_COMMON}
@@ -12888,7 +12888,7 @@ function hrtBuildMaterials(u) {
     // 광선 o + L·s 를 높이장에서 추적. 수평 이동거리 t 로 매개화(수평 방향 dir, 기울기 sl = dy/dt).
     // 최대값 피라미드로 빈 공간은 큰 칸 단위로 건너뛰고(k↑), 막히면 세밀한 칸으로 내려가(k↓) 정확한 교차 칸을 찾는다.
     // 위로 가는 광선(태양)과 달리 아래로 향하는 광선은 칸의 '출구 높이'로 판정해야 놓치지 않는다.
-    bool rtTrace(vec3 o, vec3 L, out vec3 P, out float M0){
+    bool rtTrace(vec3 o, vec3 L, float selfM, out vec3 P, out float M0){
       P = o; M0 = hrtGY;
       float hl = length(L.xz);
       if (L.y > 0.0 && hl < 1e-4) return false;                       // 거의 수직 상향: 하늘
@@ -12899,6 +12899,7 @@ function hrtBuildMaterials(u) {
       float tMax = sl < 0.0 ? (o.y - hrtGY) / (-sl) : 1e9;            // 지면 평면에 닿는 거리
       float t = 1.0; int k = 1;
       for (int i = 0; i < HF_ITERS; i++) {
+        if (float(i) >= hrtIters) break;                                // 동적 반복 예산(프레임 시간에 따라 조절)
         if (t >= tMax) { P = vec3(o.x + dir.x * tMax, hrtGY, o.z + dir.y * tMax); M0 = hrtGY; return true; }
         vec2 xz = o.xz + dir * t; float ry = o.y + sl * t;
         if (ry > uHFp.z) return false;                                  // 가장 높은 건물보다 위로 올라감: 하늘
@@ -12914,6 +12915,7 @@ function hrtBuildMaterials(u) {
         float top = M + uHFp.w;
         if (min(ry, ryE) > top) { t = te + 0.02 * cs; k = min(k + 1, 4); }
         else if (k == 0) {
+          if (t < 10.0 && abs(M - selfM) < 0.05) { t = te + 0.02 * cs; continue; }   // 반사면이 속한 건물 자신의 가장자리 칸은 무시(자기 교차 → 검은 반사 방지)
           float th = t;
           if (ry > top && sl < 0.0) th = min(te, t + (ry - top) / (-sl));   // 칸 안에서 지붕 높이에 닿는 지점
           P = vec3(o.x + dir.x * th, o.y + sl * th, o.z + dir.y * th); M0 = M; return true;
@@ -12934,21 +12936,22 @@ function hrtBuildMaterials(u) {
       float bid = h3(vec3(floor(M0 * 0.5), floor(M0 * 0.13), 3.0));
       vec3 alb; vec3 emi = vec3(0.0);
       if (wall > 0.5) {
-        alb = mix(vec3(0.30, 0.27, 0.25), vec3(0.20, 0.25, 0.30), step(0.5, bid)) * (0.8 + 0.5 * h3(vec3(bid * 7.0, 1.0, 2.0)));
+        alb = mix(vec3(0.46, 0.43, 0.40), vec3(0.34, 0.41, 0.48), step(0.5, bid)) * (0.8 + 0.5 * h3(vec3(bid * 7.0, 1.0, 2.0)));
         float s = dot(P.xz, vec2(-N.z, N.x));
         vec2 wc = vec2(s / 2.7, P.y / 3.7); vec2 wi = floor(wc), wf = fract(wc);
         float win = step(0.16, wf.x) * step(wf.x, 0.84) * step(0.2, wf.y) * step(wf.y, 0.78);
         float lit = step(0.64, h3(vec3(wi, bid * 31.0)));
-        alb = mix(alb, skyHor * 0.35 + 0.02, win * 0.85);
+        alb = mix(alb, skyHor * 0.55 + vec3(0.05, 0.07, 0.10), win * 0.85);
         emi = vec3(1.0, 0.78, 0.46) * lit * win * hrtGlow * 1.3;
       } else if (P.y < hrtGY + 0.9) {
-        alb = vec3(0.06);                                                // 아스팔트
+        alb = vec3(0.10);                                                // 아스팔트
       } else {
-        alb = vec3(0.16, 0.16, 0.17) * (0.8 + 0.4 * bid);                // 지붕
+        alb = vec3(0.26, 0.26, 0.27) * (0.8 + 0.4 * bid);                // 지붕
       }
       float ndl = max(dot(N, normalize(sunDirW)), 0.0);
-      vec3 amb = mix(skyHor * 0.5 + 0.03, skyTop * 0.6 + 0.04, N.y * 0.5 + 0.5);
-      return min(alb * (sunCol * min(sunI, 1.6) * ndl * 0.75 + amb) + emi, vec3(1.2));
+      vec3 amb = mix(skyHor * 0.55 + 0.05, skyTop * 0.65 + 0.06, N.y * 0.5 + 0.5);
+      if (hasEnv > 0.5) amb = textureCube(tEnv, N).rgb * 0.9 + 0.04;        // 장면 조명과 같은 환경광(밝기 일치)
+      return min(alb * (sunCol * min(sunI, 1.6) * ndl * 0.9 + amb * 1.15) + emi, vec3(1.2));
     }
     void main(){
       vec2 uv = vUv; float rf; float D = gDepth(uv, rf);
@@ -12983,9 +12986,10 @@ function hrtBuildMaterials(u) {
       skyC *= 1.0 - 0.6 * pow(max(dot(RW, normalize(sunDirW)), 0.0), 10.0); skyC = min(skyC, vec3(0.9));   // 반사 속 태양/하늘 과노출 억제
       // --- 레이트레이싱: 표면에서 거울 방향으로 월드 광선을 쏴서 건물/지면과의 실제 교차점을 구한다
       vec3 rc = skyC;
-      if (hfOn > 0.5) {
+      if (hfOn > 0.5 && rf > 0.03) {                                               // 통유리 커튼월 픽셀만 레이트레이싱
         vec3 o = wp + nW * 1.2, P; float M0;
-        if (rtTrace(o, RW, P, M0)) {
+        float selfM = max(hfH0(wp.xz - nW.xz * 1.0), max(hfH0(wp.xz - nW.xz * 2.0), hfH0(wp.xz - nW.xz * 3.0)));
+        if (rtTrace(o, RW, selfM, P, M0)) {
           vec3 sh = hitShade(P, M0, RW, skyC);
           float haze = 1.0 - exp(-length(P - o) * 0.0007);                         // 대기 원근: 멀수록 하늘색으로 수렴
           rc = mix(sh, skyC, haze);
@@ -13000,13 +13004,13 @@ function hrtBuildMaterials(u) {
   const dummy = new THREE.DataTexture(new Float32Array([0]), 1, 1, THREE.RedFormat, THREE.FloatType);
   dummy.needsUpdate = true;
   HRT.mRefl = new THREE.ShaderMaterial({ depthTest: false, depthWrite: false, vertexShader: HRT_VS, fragmentShader: reflFS,
-    defines: { HF_ITERS: mobile ? 56 : 96 },
+    defines: { HF_ITERS: 96 },
     uniforms: { tG: u.tG, tEnv: u.tEnv, gsize: u.gsize, tanHalf: u.tanHalf, aspect: u.aspect, gfl: u.gfl, hasEnv: u.hasEnv,
       wet: u.wet, sunI: u.sunI, camWorld: u.camWorld, camPos: u.camPos,
       fogCol: u.fogCol, sunDirW: u.sunDirW, sunCol: u.sunCol, skyTop: u.skyTop, skyHor: u.skyHor,
       tH0: { value: dummy }, tH1: { value: dummy }, tH2: { value: dummy }, tH3: { value: dummy }, tH4: { value: dummy },
       uHFo: { value: new THREE.Vector2() }, uHFp: { value: new THREE.Vector4(1, 1, 1, 0.5) },
-      hfOn: { value: 0 }, hrtGY: { value: 0 }, hrtGlow: { value: 0 },
+      hfOn: { value: 0 }, hrtGY: { value: 0 }, hrtGlow: { value: 0 }, hrtIters: { value: 48 },
       hrtEnc: { value: 1 }, hrtMaxL: { value: 6 } } });
 }
 
@@ -13046,7 +13050,8 @@ function hrtDecide() {
   const now = performance.now(), dt = HRT.lastT ? Math.min(100, now - HRT.lastT) : 16.7; HRT.lastT = now;
   HRT.dtEma += (dt - HRT.dtEma) * 0.05;
   HRT.perf = Math.min(1, Math.max(0.5, 1 - (HRT.dtEma - 20) / 30));
-  const o = { scale: HRT.scale * (HRT.perf < 0.7 ? 0.8 : 1) };
+  const mob = (typeof GFX_MOBILE !== 'undefined' && GFX_MOBILE);
+  const o = { scale: HRT.scale * (HRT.perf < 0.7 ? 0.75 : 1), iters: Math.max(16, Math.round((mob ? 40 : 64) * HRT.perf)) };
   HRT.stats = o; return o;
 }
 
@@ -13061,6 +13066,7 @@ function hrtRender(u, W, H) {
   const ru = HRT.mRefl.uniforms, hf = hrtHF();
   HRT.hasHF = !!hf; ru.hfOn.value = hf ? 1 : 0;
   if (hf) hf.bind(ru);
+  ru.hrtIters.value = o.iters;
   ru.hrtGY.value = (typeof GROUND_Y === 'number') ? GROUND_Y : 0;
   ru.hrtGlow.value = (window.__winGlow && window.__winGlow.value) || 0;
   ru.hrtEnc.value = HRT.hdr ? 1 : 0.25; ru.hrtMaxL.value = HRT.hdr ? 6 : 4;
