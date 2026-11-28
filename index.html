@@ -2552,7 +2552,7 @@ canvas { display: block; width: 100%; height: 100%; }
     <header class="st-brand">
       <h1 class="st-title"><span>Manhattan 1:1</span><span>Web-Swing</span></h1>
       <p class="st-sub">실제 크기의 맨해튼 위를 거미줄로 날아다니세요.</p>
-      <span id="game-version" class="st-ver">v41 · 웹 벽달리기 · 백플립</span>
+      <span id="game-version" class="st-ver">v44 · 통유리 커튼월 원거리 LOD</span>
     </header>
 
     <nav class="st-menu" aria-label="메인 메뉴">
@@ -3374,6 +3374,42 @@ float vn(vec2 p){ vec2 i = floor(p), f = fract(p); f = f * f * (3.0 - 2.0 * f);
   return mix(mix(h21(i), h21(i + vec2(1.0, 0.0)), f.x), mix(h21(i + vec2(0.0, 1.0)), h21(i + vec2(1.0, 1.0)), f.x), f.y); }
 float fbm(vec2 p){ return 0.5 * vn(p) + 0.25 * vn(p * 2.03 + 7.1) + 0.125 * vn(p * 4.1 + 3.7) + 0.0625 * vn(p * 8.3 + 1.3); }
 float sb(float x, float a, float b, float w){ return smoothstep(a - w, a + w, x) * (1.0 - smoothstep(b - w, b + w, x)); }
+
+// ---- v44: 통유리 커튼월 LOD (화면 발자국 기반) ----
+// glBox: 주기 P 안의 구간 [a,b] 를 폭 f(한 픽셀이 덮는 길이)로 정확히 적분(박스필터).
+//        패널이 픽셀보다 작아져도 층 줄무늬·수직 멀리언의 '평균 대비' 가 살아 있고, 계단/모아레가 생기지 않는다.
+float glBox(float c, float P, float a, float b, float f){
+  float lo = c - 0.5 * f, hi = c + 0.5 * f;
+  float s = max(0.0, min(hi, b) - max(lo, a)) + max(0.0, min(hi, b + P) - max(lo, a + P)) + max(0.0, min(hi, b - P) - max(lo, a - P));
+  return clamp(s / max(f, 1e-4), 0.0, 1.0);
+}
+// glassLod: 근거리 fcell(pFam 0) 과 같은 치수(멀리언 7.6cm · 하부 스팬드럴 pSill · 상부 트랜섬 8cm)로 유리/스팬드럴/프레임 면적비를 계산.
+//  - 한 주기가 약 3px 이상이면 대비 100%, 2px(나이퀴스트) 부근에서 '평균 면적비' 로만 수렴 → 단색 파란 면이 아니라 층 줄무늬가 끝까지 남는다
+//  - 패널별 밝기·반사 편차, 켜진 창(야간)은 패널이 해상될 때만 개별 표현, 서브픽셀이면 평균으로 수렴(반짝임 억제)
+//  - grf(반사율)는 유리 면적에만 실리고 스팬드럴/프레임은 낮게 → 반사가 창 구조를 덮지 않고 오히려 층 줄무늬를 또렷하게 한다
+void glassLod(float u, float yy, float seed, float dk, out vec3 gc, out vec3 ge, out float grf, out float gvis){
+  float BW = pBW, FH = pFH, fwu = max(fwidth(u), 1e-4), fwy = max(fwidth(yy), 1e-4);
+  float fxp = fwu / BW, fyp = fwy / FH;
+  float ci = floor(u / BW), fi = floor(yy / FH), cx = u - ci * BW, cy = yy - fi * FH;
+  float axA = 1.0 - smoothstep(0.30, 0.55, fxp), ayA = 1.0 - smoothstep(0.30, 0.55, fyp);
+  float aY0 = max(pSill, 0.06), aY1 = FH - 0.08, mw = 0.038, hasSp = step(0.05, pSill);
+  float vy = mix((aY1 - aY0) / FH, glBox(cy, FH, aY0, aY1, fwy), ayA);
+  float vx = mix(1.0 - 2.0 * mw / BW, glBox(cx, BW, mw, BW - mw, fwu), axA);
+  float sp = hasSp * mix(pSill / FH, glBox(cy, FH, 0.0, pSill, fwy), ayA);
+  float vis = vx * vy, frm = clamp(1.0 - vis - sp, 0.0, 1.0);
+  float hv = h21(vec2(ci, fi) + seed * 13.0), hl = h21(vec2(ci, fi) + seed * 7.0 + 3.1), hf = h21(vec2(fi, 17.0) + seed * 5.0);
+  float aP = axA * ayA, vr = (hv - 0.5) * aP, vf = (hf - 0.5) * ayA;
+  vec3 glassC = gGC * 0.5 * (1.0 + 1.1 * vr) * (1.0 + 0.30 * vf);
+  vec3 spanC = gWC * 0.9 * (1.0 + 0.30 * vf);
+  vec3 frameC = gAC * 1.05;
+  gc = (vis * glassC + sp * spanC + frm * frameC) * dk;
+  float lit = mix(0.32, step(0.68, hl), aP);
+  ge = vec3(1.0, 0.78, 0.46) * (lit * vis * uWinGlow * 0.55);
+  float foot = max(fxp, fyp);
+  float rfW = mix(0.89, 0.78 + 0.22 * hv, aP) * (1.0 - 0.45 * smoothstep(0.18, 0.60, foot));
+  grf = vis * rfW + sp * 0.10 + frm * 0.30;
+  gvis = vis;
+}
 float hwin(float x, float hw, float w){ return 1.0 - smoothstep(hw - w, hw + w, abs(x)); }
 // v25: 화면 발자국(fw, p 공간 단위)보다 촘촘한 옥타브는 평균값(0.5)으로 수렴 → 먼 곳 노이즈 앨리어싱/반짝임 방지
 float fbmAA(vec2 p, float fw){
@@ -3760,11 +3796,10 @@ vec3 glassMirror(vec3 R, vec2 cid, float seed, float fam, vec3 hz, vec3 sunD, fl
     float cl = smoothstep(0.50 - 0.20 * oc, 0.80, fbm(cp));
     sky = mix(sky, vec3(0.80 + 0.20 * day), cl * (0.55 + 0.40 * oc) * smoothstep(0.02, 0.25, R.y));
   }
-  float az = atan(R.z, R.x);
-  float e = 0.02 + 0.40 * pow(vn(vec2(az * 5.0, seed * 9.0)), 1.6) + 0.15 * vn(vec2(az * 23.0, 1.0));   // 맞은편 건물의 앙각
-  float bld = 1.0 - smoothstep(e - 0.015, e + 0.015, R.y);
-  vec3 bc = hz * 0.38 * (0.70 + 0.60 * vn(vec2(az * 40.0, R.y * 25.0)));
-  vec3 col = mix(sky, bc, bld);
+  // v42: 노이즈로 만든 가짜 '맞은편 건물' 실루엣 제거 — 지평선 근처는 실제 안개색과 이어지는 부드러운 도시 헤이즈로만 처리
+  float bld = 1.0 - smoothstep(0.0, 0.16, R.y);
+  vec3 bc = hz * 0.62;
+  vec3 col = mix(sky, bc, bld * 0.85);
   float sd = max(dot(R, sunD), 0.0);
   col += vec3(1.0, 0.92, 0.78) * (pow(sd, 400.0) * 6.0 + pow(sd, 20.0) * 0.25) * day * (1.0 - oc) * (1.0 - 0.85 * bld);
   return col * mix(0.35, 1.0, day);
@@ -3837,7 +3872,7 @@ void shopCell(float u, float y, float w, float gH, float SW, out float h, out ve
         float uF = dot(vLP.xz - vAnc, T3f.xz) + seed * 23.7;
         vec2 cl = vec2(uF / max(pBW, 1.3), y / max(pFH, 2.8));
         float cpx = max(fwidth(cl.x), fwidth(cl.y));
-        float lodD = 1.0 - smoothstep(0.30, 0.80, cpx), lodMono = smoothstep(300.0, 380.0, cdist), lodF = lodD * (1.0 - lodMono);   // v25: 300m+ 는 창 격자 대신 단색 + 층 줄무늬
+        float lodD = 1.0 - smoothstep(0.55, 1.10, cpx), lodMono = smoothstep(1300.0, 1900.0, cdist), lodF = lodD * (1.0 - lodMono);   // v25: 300m+ 는 창 격자 대신 단색 + 층 줄무늬
         if (lodF > 0.01) {
           vec2 cf = fract(cl), ci = floor(cl);
           float wx = pFam < 0.5 ? 0.95 : clamp(pWW / max(pBW, 1.0), 0.3, 0.8);
@@ -3856,8 +3891,14 @@ void shopCell(float u, float y, float w, float gH, float SW, out float h, out ve
             glassC = gGC * 0.45 * dkF; wallC = gWC * 0.7 * dkF;
             glassC = mix(glassC, vec3(1.0, 0.78, 0.46) * 0.55, step(0.68, hv2) * (1.0 - cwDay_) * 0.85);
           }
+          {   // v43: 건물마다 벽 색 변화(적갈색 벽돌/베이지/회색) + 창은 더 어둡게 → 멀리서도 레퍼런스처럼 격자가 읽히게
+            float bk = fract(seed * 7.13 + 0.37);
+            vec3 tint = bk < 0.22 ? vec3(1.18, 0.82, 0.70) : (bk < 0.50 ? vec3(1.10, 1.00, 0.86) : (bk < 0.75 ? vec3(0.92, 0.97, 1.05) : vec3(1.0)));
+            if (pFam >= 0.5) wallC *= mix(vec3(1.0), tint, 0.75);
+            wallC *= 1.12; glassC *= 0.62;
+          }
           farC = mix(avg, mix(wallC, glassC, farWin), lodF);
-          totalEmissiveRadiance += vec3(1.0, 0.80, 0.52) * farWin * step(0.68, hv2) * uWinGlow * 0.55 * lodF;
+          totalEmissiveRadiance += vec3(1.0, 0.80, 0.52) * farWin * step(0.68, hv2) * uWinGlow * 0.55 * lodF * step(0.5, pFam);
           farWin *= lodF;
         }
         {   // v25: 300m+ — 단색 + 약한 층 줄무늬. 한 층이 몇 픽셀 이상일 때만 줄무늬, 더 멀면 평균으로 수렴(화면 미분)
@@ -3865,18 +3906,28 @@ void shopCell(float u, float y, float w, float gH, float SW, out float h, out ve
           float stA = 1.0 - smoothstep(0.25, 0.80, cpyS);
           float stC = 0.5 + 0.5 * cos(6.2831853 * (y / fhS - (pFam < 0.5 ? 0.5 : (pSill + 0.5 * pWH) / fhS)));   // 1 = 창 줄 중앙
           float wFrac = pFam < 0.5 ? 0.78 : clamp(pWW / max(pBW, 1.0), 0.3, 0.95) * clamp(pWH / fhS, 0.3, 0.7);
-          farC *= 1.0 - lodMono * stA * (pFam < 0.5 ? 0.06 : 0.10) * stC;
-          totalEmissiveRadiance += vec3(1.0, 0.80, 0.52) * (uWinGlow * 0.176 * wFrac * step(2.5, y) * lodD * lodMono) * mix(1.0, 2.0 * stC, stA);   // 야간: 켜진 창의 평균 방출(층 줄무늬)
+          farC *= 1.0 - lodMono * stA * (pFam < 0.5 ? 0.03 : 0.05) * stC;
+          totalEmissiveRadiance += vec3(1.0, 0.80, 0.52) * (uWinGlow * 0.176 * wFrac * step(2.5, y) * lodD * lodMono) * mix(1.0, 2.0 * stC, stA) * step(0.5, pFam);   // 야간: 켜진 창의 평균 방출(층 줄무늬)
         }
+      }
+      float glRf_ = 0.0;
+      if (pFam < 0.5) {   // v44: 통유리 커튼월 원거리 — 화면 발자국 박스필터(층 줄무늬·멀리언·스팬드럴·패널별 반사 편차)
+        vec3 T3g = vec3(-wn.z, 0.0, wn.x);
+        float ug = dot(vLP.xz - vAnc, T3g.xz) + seed * 23.7;
+        float gHg = gShopT > 0.5 ? (H < 22.0 ? 4.7 : (H < 70.0 ? 5.4 : 8.0)) : 0.0;
+        vec3 glC_, glE_; float glV_;
+        glassLod(ug, y - gHg, seed, dkF, glC_, glE_, glRf_, glV_);
+        farC = glC_; totalEmissiveRadiance += glE_;
       }
 #if NUM_DIR_LIGHTS > 0
       vec3 nmFLw = normalize((vec4(directionalLights[0].direction, 0.0) * viewMatrix).xyz);
 #else
       vec3 nmFLw = normalize(vec3(0.4, 0.8, 0.3));
 #endif
+      farC *= 0.92 + 0.16 * fbm(vWP.xz * 0.37 + y * 0.23);   // v42: 먼 외벽의 잔 얼룩/오염 변화 — 균일한 단색 면 방지
       farC *= nmSunTint(dot(nmFLw, wn), pFam < 0.5 ? 0.35 : 1.0);   // v25: 양지 = 따뜻한 베이지, 음지 = 차가운 청회색
       diffuseColor.rgb = mix(diffuseColor.rgb, farC, 0.9);
-      vfxWin = (pFam < 0.5 ? 0.55 : 0.22) * mix(1.0, 0.5 + 0.9 * farWin, step(0.01, farWin));
+      vfxWin = pFam < 0.5 ? glRf_ : 0.22 * mix(1.0, 0.5 + 0.9 * farWin, step(0.01, farWin));
     } else {
     // 이 벽면의 상단 높이: 세트백(단) 위 지붕 높이를 우선 사용
     float wallTop = topY, tq;
@@ -3930,11 +3981,12 @@ void shopCell(float u, float y, float w, float gH, float SW, out float h, out ve
     if (!ground && pFam < 2.5 && pBlank < 0.5) {
       nmLodW = max(smoothstep(100.0, 190.0, cdist), smoothstep(0.20, 0.55, max(fwU_ / pBW, fwY_ / pFH)));
       nmLodM = max(smoothstep(300.0, 400.0, cdist), smoothstep(0.55, 1.10, fwY_ / pFH));
+      if (pFam < 0.5) { nmLodW = smoothstep(0.25, 0.60, max(fwU_ / pBW, fwY_ / pFH)); nmLodM = smoothstep(0.35, 0.65, fwY_ / pFH); }   // v44: 통유리는 거리 대신 화면 발자국 기준 (층이 5~13px 인 300m 에서 단색화되던 문제)
     }
     if (nmLodW > 0.003) {
       float aX = pFam < 0.5 ? 0.93 : clamp(pWW / pBW, 0.2, 0.97);
       float aY0 = pFam < 0.5 ? max(pSill, 0.06) : pSill, aY1 = pFam < 0.5 ? pFH - 0.08 : pSill + pWH;
-      float gRow = aX * sb(loc.y, aY0, aY1, w);                                   // 가로 평균: 창 줄(가로 줄무늬)
+      float gRow = aX * sb(loc.y, aY0, aY1, pFam < 0.5 ? max(0.6 * fwY_, 0.012) : w);                                   // 가로 평균: 창 줄(가로 줄무늬)
       float gMono = aX * (aY1 - aY0) / pFH;                                       // 세로까지 평균: 단색
       float stA = 1.0 - smoothstep(0.30, 0.80, fwY_ / pFH);                       // 한 층이 몇 픽셀 이상일 때만 줄무늬
       float gStr = gMono * (1.0 + 0.30 * stA * cos(6.2831853 * (loc.y - 0.5 * (aY0 + aY1)) / pFH));
@@ -4149,13 +4201,18 @@ void shopCell(float u, float y, float w, float gH, float SW, out float h, out ve
     // 먼 거리로 갈수록 평균색으로 부드럽게 전환 (uWinFar 부근에서 갑작스런 변화·노이즈 방지)
     float fk = 1.0 - smoothstep(0.92, 1.0, cdist / uWinFar);
     vec3 avg2 = mix(gWC, gGC * 1.5, pFam < 0.5 ? 0.78 : 0.34) * (0.86 + 0.28 * ton) * mix(0.62, 1.0, smoothstep(0.0, 40.0, y));
-    if (pFam < 0.5) avg2 = mix(gWC, gGC, 0.5) * 0.75 * mix(0.62, 1.0, smoothstep(0.0, 40.0, y));   // v19: 원거리 평균색과 동일하게 수렴
+    vec3 glE_ = vec3(0.0); float glR_ = 0.0;
+    if (pFam < 0.5) {
+      avg2 = mix(gWC, gGC, 0.5) * 0.75 * mix(0.62, 1.0, smoothstep(0.0, 40.0, y));   // v19
+      if (fk < 0.999) { vec3 glC_; float glV_; glassLod(u, yy, seed, mix(0.62, 1.0, smoothstep(0.0, 40.0, y)), glC_, glE_, glR_, glV_); avg2 = glC_; }   // v44: 원거리 통유리 구조와 동일한 값으로 수렴(경계 이음새 제거)
+    }
     col = mix(avg2, col, fk); emi *= fk; gls *= fk;
+    gls += glR_ * (1.0 - fk); emi += glE_ * (1.0 - fk);   // v44
     float shadowK = 1.0 - 0.45 * shd * (1.0 - uWinGlow * 0.55);
     col *= nmSunTint(lnn, (pFam < 0.5 ? 0.35 : 1.0) * wallM);   // v25: 양지 = 따뜻한 베이지/황금, 음지 = 차가운 청회색
     diffuseColor.rgb = col * ao * shadowK;
     gRough = rough; gMetal = metal; totalEmissiveRadiance += emi; gWN = wn; gUse = nearK > 0.005 || length(bump) > 0.0 ? 1.0 : 0.0;
-    vfxWin = gls;
+    vfxWin = gls * (pFam < 0.5 ? (1.0 - 0.45 * smoothstep(0.18, 0.60, max(fwU_ / pBW, fwY_ / pFH))) : 1.0);   // v44: 통유리 — 패널이 픽셀 크기로 작아지면 반사 가중을 낮춰 창 구조가 반사에 덮이지 않게 한다
     }
   } else if (gn.y > 0.5 && H > 1.0 && vSty.z > 0.0) {
     float rn = fbm(vWP.xz * 0.35);
@@ -10828,7 +10885,7 @@ function __perfHudTick(now) {
     const fps = __perfFrames * 1000 / (now - __perfT); __perfFrames = 0; __perfT = now;
     let n = 0; scene.traverse(() => { n++; });
     const i = renderer.info, m = i.memory, r = i.render;
-    __perfEl.textContent = '[b9 shadow:' + (window.SHADOW_MODE || 'half') + ' mob' + (_FC_MOB ? '1' : '0') + '] fps ' + fps.toFixed(0) + '  PR ' + (GFX.pr || 0).toFixed(2) + '  D' + (window.PERF_DIST || 1).toFixed(2) + '\ngeo ' + m.geometries + '  tex ' + m.textures + '  prog ' + (i.programs ? i.programs.length : '-') + '\ncalls ' + r.calls + '  tris ' + (r.triangles / 1000).toFixed(0) + 'k  cpu ' + (window.__cpuMs || 0).toFixed(1) + 'ms\nscene ' + n + '  cells ' + (NM.cellMeshes ? NM.cellMeshes.length : '-') + '  fc ' + (typeof FC !== 'undefined' && FC.cells ? FC.cells.size : '-') + '\ncars ' + (TRF.cars ? TRF.cars.length : '-') + '  peds ' + (TRF.peds ? TRF.peds.length : '-') + '  cols ' + (NM.cellDone ? NM.cellDone.size : '-') + '\nancCells ' + spatialAnchorGrid._m.size + '  colCells ' + spatialColliderGrid._m.size + '  freed gs ' + window.__evictStat.gs + ' anc ' + window.__evictStat.anc;
+    __perfEl.textContent = '[b10 shadow:' + (window.SHADOW_MODE || 'half') + ' mob' + (_FC_MOB ? '1' : '0') + '] fps ' + fps.toFixed(0) + '  PR ' + (GFX.pr || 0).toFixed(2) + '  D' + (window.PERF_DIST || 1).toFixed(2) + '\ngeo ' + m.geometries + '  tex ' + m.textures + '  prog ' + (i.programs ? i.programs.length : '-') + '\ncalls ' + r.calls + '  tris ' + (r.triangles / 1000).toFixed(0) + 'k  cpu ' + (window.__cpuMs || 0).toFixed(1) + 'ms\nscene ' + n + '  cells ' + (NM.cellMeshes ? NM.cellMeshes.length : '-') + '  fc ' + (typeof FC !== 'undefined' && FC.cells ? FC.cells.size : '-') + '\ncars ' + (TRF.cars ? TRF.cars.length : '-') + '  peds ' + (TRF.peds ? TRF.peds.length : '-') + '  cols ' + (NM.cellDone ? NM.cellDone.size : '-') + '\nancCells ' + spatialAnchorGrid._m.size + '  colCells ' + spatialColliderGrid._m.size + '  freed gs ' + window.__evictStat.gs + ' anc ' + window.__evictStat.anc;
   } catch (e) { __perfEl = null; window.__perfOff = true; }
 }
 function animate() {
@@ -12703,7 +12760,7 @@ function hrtBuildMaterials(u) {
               float br = ground > 0.5 ? (1.0 - pud) * 0.006 : 0.0015;
               hitCol = (texture2D(tScene, hs).rgb * 2.0 + texture2D(tScene, hs + vec2(br, 0.0)).rgb + texture2D(tScene, hs - vec2(br, 0.0)).rgb) * 0.25;
               hitCol = min(hitCol, vec3(1.6));
-              hit = edge * (1.0 - smoothstep(0.8, 1.0, float(i) / 40.0)) * (1.0 - smoothstep(0.2, 0.5, Rj.z));
+              hit = edge * (1.0 - smoothstep(0.8, 1.0, float(i) / 40.0)) * (1.0 - smoothstep(0.2, 0.5, Rj.z)) * (1.0 - 0.5 * smoothstep(800.0, 1600.0, D));   // v44: 원거리는 SSR 히트(고주파 반짝임) 대신 부드러운 환경 반사로 수렴
               break;
             }
           }
@@ -12964,7 +13021,7 @@ function luxApply(force) {
   hemiLightRef.intensity = (P.hi + 0.28 * oc * day) * (1 + LUX.flash * 3.0) * 0.72;   // v6: 환경광↓ → 그림자 암부 더 진하게
   // --- 안개 / 배경 / 하늘 돔
   luxGray(P.fog, oc * 0.75, 0.9 - 0.25 * LUX.precip); luxGray(P.top, oc * 0.8, 0.9 - 0.3 * LUX.precip);
-  scene.fog.color.copy(P.fog); scene.fog.density = P.fd * LUX.fogMul; scene.background.copy(P.top);
+  scene.fog.color.copy(P.fog); scene.fog.density = P.fd * LUX.fogMul * 2.4; scene.background.copy(P.top);   // v42: 대기원근 강화(먼 건물이 CG처럼 선명하지 않게)
   window.LUX_FOGK = LUX.fogMul;
   const u = GFX.sky.material.uniforms;
   u.topColor.value.copy(P.top); u.horizonColor.value.copy(P.fog); u.bottomColor.value.copy(P.fog).multiplyScalar(0.55);
