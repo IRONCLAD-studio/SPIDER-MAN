@@ -2553,7 +2553,7 @@ canvas { display: block; width: 100%; height: 100%; }
     <header class="st-brand">
       <h1 class="st-title"><span>Manhattan 1:1</span><span>Web-Swing</span></h1>
       <p class="st-sub">실제 크기의 맨해튼 위를 거미줄로 날아다니세요.</p>
-      <span id="game-version" class="st-ver">v55 · 새 유리 반사 시스템 G 추가 (기존 A~F 유지)</span>
+      <span id="game-version" class="st-ver">v56 · 건물 안 보임 수정(셰이더 매크로 예약어) · 유리 반사 시스템 G</span>
     </header>
 
     <nav class="st-menu" aria-label="메인 메뉴">
@@ -3525,9 +3525,9 @@ float fbm(vec2 p){ return 0.5 * vn(p) + 0.25 * vn(p * 2.03 + 7.1) + 0.125 * vn(p
 float sb(float x, float a, float b, float w){ return smoothstep(a - w, a + w, x) * (1.0 - smoothstep(b - w, b + w, x)); }
 
 // ---- v44: 통유리 커튼월 LOD (화면 발자국 기반) ----
-#define GL_BASE53 ${window.__GLQ.base}
-#define GL_NEW ${window.__GLQ.nw}
-#define GL_VAR53 ${window.__GLQ.vari}
+#define GLQ_BASE53 ${window.__GLQ.base}
+#define GLQ_NEW ${window.__GLQ.nw}
+#define GLQ_VAR53 ${window.__GLQ.vari}
 // glBox: 주기 P 안의 구간 [a,b] 를 폭 f(한 픽셀이 덮는 길이)로 정확히 적분(박스필터).
 //        패널이 픽셀보다 작아져도 층 줄무늬·수직 멀리언의 '평균 대비' 가 살아 있고, 계단/모아레가 생기지 않는다.
 float glBox(float c, float P, float a, float b, float f){
@@ -3551,15 +3551,15 @@ void glassLod(float u, float yy, float seed, float dk, vec3 skyC, out vec3 gc, o
   float vis = vx * vy, frm = clamp(1.0 - vis - sp, 0.0, 1.0);
   float hv = h21(vec2(ci, fi) + seed * 13.0), hl = h21(vec2(ci, fi) + seed * 7.0 + 3.1), hf = h21(vec2(fi, 17.0) + seed * 5.0);
   float aRx = 1.0 - smoothstep(0.12, 0.30, fxp), aRy = 1.0 - smoothstep(0.12, 0.30, fyp);   // [LOD-GLASS] 무작위 편차 전용 가중: 칸이 약 8px 이하→3px 로 줄어드는 구간에서 0 으로 (하드엣지 해시의 앨리어싱/반짝임 제거)
-#if GL_VAR53
+#if GLQ_VAR53
   float aP = aRx * aRy, vr = (hv - 0.5) * aP, vf = (hf - 0.5) * aRy;   // v53: 무작위 편차 대역제한
 #else
   float aP = axA * ayA, vr = (hv - 0.5) * aP, vf = (hf - 0.5) * ayA;   // v52 원본
 #endif
-#if GL_NEW
+#if GLQ_NEW
   vr *= 0.4;   // [G] 패널별 밝기 편차 60% 축소: 같은 반사가 인접 패널에서 끊기지 않게
 #endif
-#if GL_BASE53
+#if GLQ_BASE53
   vec3 glassC = (gGC * 1.2 + vec3(0.03) + skyC * mix(0.08, 0.20, smoothstep(0.12, 0.45, dot(skyC, vec3(0.3333)))) * (1.0 + 1.2 * vr) * (0.85 + 0.3 * smoothstep(0.0, 1.0, fract(yy / FH)))) * (1.0 + 0.30 * vf) * PW_TINT;   // v53 기본색
 #else
   vec3 glassC = (vec3(dot(gGC, vec3(0.3333)) * 0.35) + vec3(0.03) + skyC * mix(0.22, 0.58, smoothstep(0.12, 0.45, dot(skyC, vec3(0.3333)))) * (1.0 + 1.2 * vr) * (0.85 + 0.3 * smoothstep(0.0, 1.0, fract(yy / FH)))) * (1.0 + 0.30 * vf) * PW_TINT;   // v52 원본 기본색
@@ -3570,7 +3570,7 @@ void glassLod(float u, float yy, float seed, float dk, vec3 skyC, out vec3 gc, o
   float lit = mix(0.32, step(0.68, hl), aP);
   ge = vec3(1.0, 0.78, 0.46) * (lit * vis * uWinGlow * 0.55);
   float foot = max(fxp, fyp);
-  #if GL_NEW
+  #if GLQ_NEW
   float rfW = 0.92 * (1.0 - 0.12 * smoothstep(0.30, 0.70, foot));   // [G] 패널별 무작위 반사율 제거(연속 반사)
 #else
   float rfW = mix(0.95, 0.80 + 0.20 * hv, aP) * (1.0 - 0.12 * smoothstep(0.30, 0.70, foot));
@@ -12950,8 +12950,8 @@ function hrtBuildMaterials(u) {
     uniform sampler2D tG; uniform samplerCube tEnv;
     uniform highp sampler2D tH0, tH1, tH2, tH3, tH4;       // 건물 높이장 + 최대값 피라미드(레이트레이싱 가속구조)
     uniform vec2 gsize, uHFo; uniform vec4 uHFp;
-    #define GL_REFL ${window.__GLQ.refl}
-    #define GL_NEW ${window.__GLQ.nw}
+    #define GLQ_REFL ${window.__GLQ.refl}
+    #define GLQ_NEW ${window.__GLQ.nw}
     uniform float tanHalf, aspect, gfl, hasEnv, wet, sunI, hrtEnc, hrtMaxL, hfOn, hrtGY, hrtGlow, hrtIters, hrtDbg;
     uniform mat4 camWorld; uniform vec3 camPos, fogCol, sunDirW, sunCol, skyTop, skyHor;
     varying vec2 vUv;
@@ -13026,7 +13026,7 @@ function hrtBuildMaterials(u) {
         alb = mix(vec3(0.46, 0.43, 0.40), vec3(0.34, 0.41, 0.48), step(0.5, bid)) * (0.8 + 0.5 * h3(vec3(bid * 7.0, 1.0, 2.0)));
         float s = dot(P.xz, vec2(-N.z, N.x));
         vec2 wc = vec2(s / 2.7, P.y / 3.7); vec2 wi = floor(wc), wf = fract(wc);
-#if GL_NEW
+#if GLQ_NEW
         vec2 fwn = vec2(gFp / 2.7, gFp / 3.7);   // 격자 칸 단위 발자국
         float win = hCov(wf.x, 0.16, 0.84, fwn.x) * hCov(wf.y, 0.20, 0.78, fwn.y);   // 칸이 픽셀보다 작아지면 평균 면적비로 수렴
         float lit = mix(step(0.64, h3(vec3(wi, bid * 31.0))), 0.36, smoothstep(0.15, 0.50, max(fwn.x, fwn.y)));
@@ -13085,7 +13085,7 @@ function hrtBuildMaterials(u) {
         vec3 o = wp + nW * 1.2, P; float M0;
         float selfM = max(hfH0(wp.xz - nW.xz * 1.0), max(hfH0(wp.xz - nW.xz * 2.0), hfH0(wp.xz - nW.xz * 3.0)));
         if (rtTrace(o, RW, selfM, P, M0)) {
-#if GL_NEW
+#if GLQ_NEW
           gFp = (D + length(P - o)) * 2.0 * tanHalf / max(gsize.y, 1.0);
 #endif
           vec3 sh = hitShade(P, M0, RW, skyC);
@@ -13094,7 +13094,7 @@ function hrtBuildMaterials(u) {
           if (hrtDbg > 0.5) rc = vec3(1.0, 0.0, 1.0);                                // 디버그: 광선이 건물/지면에 실제로 맞음 = 자홍
         } else if (hrtDbg > 0.5) rc = vec3(0.0, 0.9, 0.9);                           // 디버그: 광선이 빗나가 하늘(환경맵) 사용 = 청록
       }
-#if GL_REFL
+#if GLQ_REFL
       if (rf > 0.03) rc = max(rc, skyC * 0.15);                                    // [glrefl] 하드코딩 청색 틴트 제거(유리 색조는 기본색이 담당) + 검게 죽는 히트 방지(하한 30%→15%)
       float wGl = rf * mix(0.30, 0.90, fres);                                      // [glrefl] 정면 반사 45%→30%, 상한 1.05배→0.90: 유리 기본색이 반사에 덮이지 않게
 #else
