@@ -2553,7 +2553,7 @@ canvas { display: block; width: 100%; height: 100%; }
     <header class="st-brand">
       <h1 class="st-title"><span>Manhattan 1:1</span><span>Web-Swing</span></h1>
       <p class="st-sub">실제 크기의 맨해튼 위를 거미줄로 날아다니세요.</p>
-      <span id="game-version" class="st-ver">v54 · 유리 기본색 v52 복원 테스트 (GL 프리셋 A~F)</span>
+      <span id="game-version" class="st-ver">v55 · 새 유리 반사 시스템 G 추가 (기존 A~F 유지)</span>
     </header>
 
     <nav class="st-menu" aria-label="메인 메뉴">
@@ -2832,7 +2832,8 @@ canvas { display: block; width: 100%; height: 100%; }
     { n: 'C 유리 완전 v52: 기본색·편차 v52',   base: 0, vari: 0, refl: 0, rce: 0, env: 53 },
     { n: 'D = A + 반사 분리(glrefl)',          base: 0, vari: 1, refl: 1, rce: 0, env: 53 },
     { n: 'E = A + RCE 켬',                     base: 0, vari: 1, refl: 0, rce: 1, env: 53 },
-    { n: 'F = A + 파사드 envMap v52',          base: 0, vari: 1, refl: 0, rce: 0, env: 52 }
+    { n: 'F = A + 파사드 envMap v52',          base: 0, vari: 1, refl: 0, rce: 0, env: 52 },
+    { n: 'G 새 시스템: 분리 기본색 + 반사 필터링', base: 1, vari: 1, refl: 1, nw: 1, rce: 0, env: 53 }
   ];
   var idx = 0;
   try { var sv = g('glp'); if (sv == null) sv = localStorage.getItem('glp'); idx = parseInt(sv || '0', 10) || 0; } catch (e) {}
@@ -2842,11 +2843,13 @@ canvas { display: block; width: 100%; height: 100%; }
   if (g('glvar') != null) c.vari = g('glvar') === '52' ? 0 : 1;
   if (g('glrefl') != null) c.refl = g('glrefl') === '1' ? 1 : 0;
   if (g('rce') != null) c.rce = g('rce') === '1' ? 1 : 0;
+  if (g('glnew') != null) c.nw = g('glnew') === '1' ? 1 : 0;
+  c.nw = c.nw ? 1 : 0;
   if (g('env') != null) c.env = g('env') === '52' ? 52 : 53;
-  window.__GLQ = { idx: idx, name: c.n, base: c.base, vari: c.vari, refl: c.refl, rce: c.rce, env: c.env, presets: P };
+  window.__GLQ = { idx: idx, name: c.n, base: c.base, vari: c.vari, refl: c.refl, nw: c.nw, rce: c.rce, env: c.env, presets: P };
   function mk() {
     try {
-      var b = document.createElement('button'); b.id = 'gl-cycle'; b.textContent = 'GL ' + 'ABCDEF'.charAt(idx);
+      var b = document.createElement('button'); b.id = 'gl-cycle'; b.textContent = 'GL ' + 'ABCDEFG'.charAt(idx);
       b.title = c.n;
       b.style.cssText = 'position:fixed;right:12px;top:208px;z-index:2147483000;padding:7px 12px;border-radius:999px;border:1px solid rgba(255,255,255,.55);background:rgba(0,0,0,.62);color:#7CFC9A;font:800 13px monospace;touch-action:manipulation;';
       b.addEventListener('click', function (e) {
@@ -3523,6 +3526,7 @@ float sb(float x, float a, float b, float w){ return smoothstep(a - w, a + w, x)
 
 // ---- v44: 통유리 커튼월 LOD (화면 발자국 기반) ----
 #define GL_BASE53 ${window.__GLQ.base}
+#define GL_NEW ${window.__GLQ.nw}
 #define GL_VAR53 ${window.__GLQ.vari}
 // glBox: 주기 P 안의 구간 [a,b] 를 폭 f(한 픽셀이 덮는 길이)로 정확히 적분(박스필터).
 //        패널이 픽셀보다 작아져도 층 줄무늬·수직 멀리언의 '평균 대비' 가 살아 있고, 계단/모아레가 생기지 않는다.
@@ -3552,6 +3556,9 @@ void glassLod(float u, float yy, float seed, float dk, vec3 skyC, out vec3 gc, o
 #else
   float aP = axA * ayA, vr = (hv - 0.5) * aP, vf = (hf - 0.5) * ayA;   // v52 원본
 #endif
+#if GL_NEW
+  vr *= 0.4;   // [G] 패널별 밝기 편차 60% 축소: 같은 반사가 인접 패널에서 끊기지 않게
+#endif
 #if GL_BASE53
   vec3 glassC = (gGC * 1.2 + vec3(0.03) + skyC * mix(0.08, 0.20, smoothstep(0.12, 0.45, dot(skyC, vec3(0.3333)))) * (1.0 + 1.2 * vr) * (0.85 + 0.3 * smoothstep(0.0, 1.0, fract(yy / FH)))) * (1.0 + 0.30 * vf) * PW_TINT;   // v53 기본색
 #else
@@ -3563,7 +3570,11 @@ void glassLod(float u, float yy, float seed, float dk, vec3 skyC, out vec3 gc, o
   float lit = mix(0.32, step(0.68, hl), aP);
   ge = vec3(1.0, 0.78, 0.46) * (lit * vis * uWinGlow * 0.55);
   float foot = max(fxp, fyp);
+  #if GL_NEW
+  float rfW = 0.92 * (1.0 - 0.12 * smoothstep(0.30, 0.70, foot));   // [G] 패널별 무작위 반사율 제거(연속 반사)
+#else
   float rfW = mix(0.95, 0.80 + 0.20 * hv, aP) * (1.0 - 0.12 * smoothstep(0.30, 0.70, foot));
+#endif
   grf = vis * rfW + sp * 0.10 + frm * 0.30;
   gvis = vis;
 }
@@ -11124,7 +11135,7 @@ function __perfHudTick(now) {
     const fps = __perfFrames * 1000 / (now - __perfT); __perfFrames = 0; __perfT = now;
     let n = 0; scene.traverse(() => { n++; });
     const i = renderer.info, m = i.memory, r = i.render;
-    __perfEl.textContent = '[b10 shadow:' + (window.SHADOW_MODE || 'half') + ' mob' + (_FC_MOB ? '1' : '0') + '] fps ' + fps.toFixed(0) + '  PR ' + (GFX.pr || 0).toFixed(2) + '  D' + (window.PERF_DIST || 1).toFixed(2) + '\ngeo ' + m.geometries + '  tex ' + m.textures + '  prog ' + (i.programs ? i.programs.length : '-') + '\ncalls ' + r.calls + '  tris ' + (r.triangles / 1000).toFixed(0) + 'k  cpu ' + (window.__cpuMs || 0).toFixed(1) + 'ms\nscene ' + n + '  cells ' + (NM.cellMeshes ? NM.cellMeshes.length : '-') + '  fc ' + (typeof FC !== 'undefined' && FC.cells ? FC.cells.size : '-') + '\ncars ' + (TRF.cars ? TRF.cars.length : '-') + '  peds ' + (TRF.peds ? TRF.peds.length : '-') + '  cols ' + (NM.cellDone ? NM.cellDone.size : '-') + '\nancCells ' + spatialAnchorGrid._m.size + '  colCells ' + spatialColliderGrid._m.size + '  freed gs ' + window.__evictStat.gs + ' anc ' + window.__evictStat.anc + '\nGL ' + (window.__GLQ ? 'ABCDEF'.charAt(window.__GLQ.idx) + ' b' + (window.__GLQ.base ? 53 : 52) + ' v' + (window.__GLQ.vari ? 53 : 52) + ' r' + window.__GLQ.refl + ' rce' + window.__GLQ.rce + ' env' + window.__GLQ.env : '-') + '  HRT ' + (window.HRT && HRT.enabled ? (HRT.hasHF ? 'on' : 'noHF') : 'off');
+    __perfEl.textContent = '[b10 shadow:' + (window.SHADOW_MODE || 'half') + ' mob' + (_FC_MOB ? '1' : '0') + '] fps ' + fps.toFixed(0) + '  PR ' + (GFX.pr || 0).toFixed(2) + '  D' + (window.PERF_DIST || 1).toFixed(2) + '\ngeo ' + m.geometries + '  tex ' + m.textures + '  prog ' + (i.programs ? i.programs.length : '-') + '\ncalls ' + r.calls + '  tris ' + (r.triangles / 1000).toFixed(0) + 'k  cpu ' + (window.__cpuMs || 0).toFixed(1) + 'ms\nscene ' + n + '  cells ' + (NM.cellMeshes ? NM.cellMeshes.length : '-') + '  fc ' + (typeof FC !== 'undefined' && FC.cells ? FC.cells.size : '-') + '\ncars ' + (TRF.cars ? TRF.cars.length : '-') + '  peds ' + (TRF.peds ? TRF.peds.length : '-') + '  cols ' + (NM.cellDone ? NM.cellDone.size : '-') + '\nancCells ' + spatialAnchorGrid._m.size + '  colCells ' + spatialColliderGrid._m.size + '  freed gs ' + window.__evictStat.gs + ' anc ' + window.__evictStat.anc + '\nGL ' + (window.__GLQ ? 'ABCDEFG'.charAt(window.__GLQ.idx) + ' b' + (window.__GLQ.base ? 53 : 52) + ' v' + (window.__GLQ.vari ? 53 : 52) + ' r' + window.__GLQ.refl + ' n' + window.__GLQ.nw + ' rce' + window.__GLQ.rce + ' env' + window.__GLQ.env : '-') + '  HRT ' + (window.HRT && HRT.enabled ? (HRT.hasHF ? 'on' : 'noHF') : 'off');
   } catch (e) { __perfEl = null; window.__perfOff = true; }
 }
 function animate() {
@@ -12940,6 +12951,7 @@ function hrtBuildMaterials(u) {
     uniform highp sampler2D tH0, tH1, tH2, tH3, tH4;       // 건물 높이장 + 최대값 피라미드(레이트레이싱 가속구조)
     uniform vec2 gsize, uHFo; uniform vec4 uHFp;
     #define GL_REFL ${window.__GLQ.refl}
+    #define GL_NEW ${window.__GLQ.nw}
     uniform float tanHalf, aspect, gfl, hasEnv, wet, sunI, hrtEnc, hrtMaxL, hfOn, hrtGY, hrtGlow, hrtIters, hrtDbg;
     uniform mat4 camWorld; uniform vec3 camPos, fogCol, sunDirW, sunCol, skyTop, skyHor;
     varying vec2 vUv;
@@ -12992,6 +13004,13 @@ function hrtBuildMaterials(u) {
       }
       return false;
     }
+    float gFp = 0.0;   // [G] 히트 지점의 화면 발자국(m): 광선 총 이동거리 × 픽셀당 각도
+    // [G] 주기 1 안의 구간 [a,b] 가 폭 f 의 픽셀 발자국과 겹치는 비율(박스필터, 3주기 래핑)
+    float hCov(float c, float a, float b, float f){
+      float lo = c - 0.5 * f, hi = c + 0.5 * f;
+      float v = max(0.0, min(hi, b) - max(lo, a)) + max(0.0, min(hi, b + 1.0) - max(lo, a + 1.0)) + max(0.0, min(hi, b - 1.0) - max(lo, a - 1.0));
+      return clamp(v / max(f, 1e-4), 0.0, 1.0);
+    }
     // 히트 지점 셰이딩: 높이장 기울기로 법선(지붕/벽/지면) → 창문 격자 · 야간 점등 · 태양광 · 하늘광
     vec3 hitShade(vec3 P, float M0, vec3 L, vec3 skyAmb){
       float depth = M0 - P.y;
@@ -13007,9 +13026,17 @@ function hrtBuildMaterials(u) {
         alb = mix(vec3(0.46, 0.43, 0.40), vec3(0.34, 0.41, 0.48), step(0.5, bid)) * (0.8 + 0.5 * h3(vec3(bid * 7.0, 1.0, 2.0)));
         float s = dot(P.xz, vec2(-N.z, N.x));
         vec2 wc = vec2(s / 2.7, P.y / 3.7); vec2 wi = floor(wc), wf = fract(wc);
+#if GL_NEW
+        vec2 fwn = vec2(gFp / 2.7, gFp / 3.7);   // 격자 칸 단위 발자국
+        float win = hCov(wf.x, 0.16, 0.84, fwn.x) * hCov(wf.y, 0.20, 0.78, fwn.y);   // 칸이 픽셀보다 작아지면 평균 면적비로 수렴
+        float lit = mix(step(0.64, h3(vec3(wi, bid * 31.0))), 0.36, smoothstep(0.15, 0.50, max(fwn.x, fwn.y)));
+        vec3 gtn = bid < 0.25 ? vec3(0.04, 0.09, 0.16) : (bid < 0.50 ? vec3(0.03, 0.10, 0.12) : (bid < 0.75 ? vec3(0.10, 0.07, 0.04) : vec3(0.03, 0.10, 0.07)));   // 남색/청록/청동/녹색(게임 유리 팔레트) — 건물별 고정(높이 해시)
+        alb = mix(alb, skyHor * 0.40 + gtn, win * 0.85);
+#else
         float win = step(0.16, wf.x) * step(wf.x, 0.84) * step(0.2, wf.y) * step(wf.y, 0.78);
         float lit = step(0.64, h3(vec3(wi, bid * 31.0)));
         alb = mix(alb, skyHor * 0.55 + vec3(0.05, 0.07, 0.10), win * 0.85);
+#endif
         emi = vec3(1.0, 0.78, 0.46) * lit * win * hrtGlow * 1.3;
       } else if (P.y < hrtGY + 0.9) {
         alb = vec3(0.10);                                                // 아스팔트
@@ -13058,6 +13085,9 @@ function hrtBuildMaterials(u) {
         vec3 o = wp + nW * 1.2, P; float M0;
         float selfM = max(hfH0(wp.xz - nW.xz * 1.0), max(hfH0(wp.xz - nW.xz * 2.0), hfH0(wp.xz - nW.xz * 3.0)));
         if (rtTrace(o, RW, selfM, P, M0)) {
+#if GL_NEW
+          gFp = (D + length(P - o)) * 2.0 * tanHalf / max(gsize.y, 1.0);
+#endif
           vec3 sh = hitShade(P, M0, RW, skyC);
           float haze = 1.0 - exp(-length(P - o) * 0.0007);                         // 대기 원근: 멀수록 하늘색으로 수렴
           rc = mix(sh, skyC, haze);
