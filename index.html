@@ -2553,7 +2553,7 @@ canvas { display: block; width: 100%; height: 100%; }
     <header class="st-brand">
       <h1 class="st-title"><span>Manhattan 1:1</span><span>Web-Swing</span></h1>
       <p class="st-sub">실제 크기의 맨해튼 위를 거미줄로 날아다니세요.</p>
-      <span id="game-version" class="st-ver">v56 · 건물 안 보임 수정(셰이더 매크로 예약어) · 유리 반사 시스템 G</span>
+      <span id="game-version" class="st-ver">v57 · 통유리 거울형 반사 유리 · 화면 노이즈/투명 현상 수정</span>
     </header>
 
     <nav class="st-menu" aria-label="메인 메뉴">
@@ -2822,47 +2822,8 @@ canvas { display: block; width: 100%; height: 100%; }
 <script>if(!(window.THREE&&THREE.GLTFLoader)){document.write('<script src="https://cdn.jsdelivr.net/npm/three@0.128.0/examples/js/loaders/GLTFLoader.js"><\/script>');}</script>
 <script>if(!(window.THREE&&THREE.GLTFLoader)){document.write('<script src="https://unpkg.com/three@0.128.0/examples/js/loaders/GLTFLoader.js"><\/script>');}</script>
 <script>
-/* [v54] 유리 LOD/반사 A/B 비교용 스위치. URL(?glp=N, ?glbase=52|53, ?glvar=52|53, ?glrefl=0|1, ?rce=0|1, ?env=52)이 저장값보다 우선.
-   화면 우측의 'GL x' 버튼을 누르면 다음 프리셋으로 바꾸고 다시 불러온다(아이폰에서 URL 없이 비교 가능). */
-(function () {
-  var q = location.search, g = function (k) { var m = q.match(new RegExp('[?&]' + k + '=([^&#]*)')); return m ? decodeURIComponent(m[1]) : null; };
-  var P = [
-    { n: 'A v54 기본: 기본색 v52 + 편차감소', base: 0, vari: 1, refl: 0, rce: 0, env: 53 },
-    { n: 'B v53: 기본색 v53 + 편차감소',      base: 1, vari: 1, refl: 0, rce: 0, env: 53 },
-    { n: 'C 유리 완전 v52: 기본색·편차 v52',   base: 0, vari: 0, refl: 0, rce: 0, env: 53 },
-    { n: 'D = A + 반사 분리(glrefl)',          base: 0, vari: 1, refl: 1, rce: 0, env: 53 },
-    { n: 'E = A + RCE 켬',                     base: 0, vari: 1, refl: 0, rce: 1, env: 53 },
-    { n: 'F = A + 파사드 envMap v52',          base: 0, vari: 1, refl: 0, rce: 0, env: 52 },
-    { n: 'G 새 시스템: 분리 기본색 + 반사 필터링', base: 1, vari: 1, refl: 1, nw: 1, rce: 0, env: 53 }
-  ];
-  var idx = 0;
-  try { var sv = g('glp'); if (sv == null) sv = localStorage.getItem('glp'); idx = parseInt(sv || '0', 10) || 0; } catch (e) {}
-  if (idx < 0 || idx >= P.length) idx = 0;
-  var c = {}; for (var k in P[idx]) c[k] = P[idx][k];
-  if (g('glbase') != null) c.base = g('glbase') === '53' ? 1 : 0;
-  if (g('glvar') != null) c.vari = g('glvar') === '52' ? 0 : 1;
-  if (g('glrefl') != null) c.refl = g('glrefl') === '1' ? 1 : 0;
-  if (g('rce') != null) c.rce = g('rce') === '1' ? 1 : 0;
-  if (g('glnew') != null) c.nw = g('glnew') === '1' ? 1 : 0;
-  c.nw = c.nw ? 1 : 0;
-  if (g('env') != null) c.env = g('env') === '52' ? 52 : 53;
-  window.__GLQ = { idx: idx, name: c.n, base: c.base, vari: c.vari, refl: c.refl, nw: c.nw, rce: c.rce, env: c.env, presets: P };
-  function mk() {
-    try {
-      var b = document.createElement('button'); b.id = 'gl-cycle'; b.textContent = 'GL ' + 'ABCDEFG'.charAt(idx);
-      b.title = c.n;
-      b.style.cssText = 'position:fixed;right:12px;top:208px;z-index:2147483000;padding:7px 12px;border-radius:999px;border:1px solid rgba(255,255,255,.55);background:rgba(0,0,0,.62);color:#7CFC9A;font:800 13px monospace;touch-action:manipulation;';
-      b.addEventListener('click', function (e) {
-        e.stopPropagation();
-        try { localStorage.setItem('glp', String((idx + 1) % P.length)); } catch (x) {}
-        var u = location.href.replace(/([?&])glp=[^&#]*&?/, '$1').replace(/[?&]$/, '');
-        if (u === location.href) location.reload(); else location.replace(u);
-      });
-      document.body.appendChild(b);
-    } catch (e) {}
-  }
-  if (document.body) mk(); else document.addEventListener('DOMContentLoaded', mk);
-})();
+/* [v57] 유리 시스템: A~G 프리셋 선택 버튼(GL A/B/C…)과 URL 스위치(?glp=…)를 제거하고 최종 구성(구 G: 분리 기본색 + 반사 필터링 + 거울형 유리)으로 고정. */
+window.__GLQ = { idx: 6, name: 'v57 mirror curtain-wall glass', base: 1, vari: 1, refl: 1, nw: 1, rce: 0, env: 53 };
 </script>
 <script>
 // =============================================================================
@@ -3557,7 +3518,7 @@ void glassLod(float u, float yy, float seed, float dk, vec3 skyC, out vec3 gc, o
   float aP = axA * ayA, vr = (hv - 0.5) * aP, vf = (hf - 0.5) * ayA;   // v52 원본
 #endif
 #if GLQ_NEW
-  vr *= 0.4;   // [G] 패널별 밝기 편차 60% 축소: 같은 반사가 인접 패널에서 끊기지 않게
+  vr *= 0.08; vf *= 0.2;   // [v57] 패널별 밝기/색 편차를 거의 제거: 같은 반사가 인접 패널에서 끊기지 않게
 #endif
 #if GLQ_BASE53
   vec3 glassC = (gGC * 1.2 + vec3(0.03) + skyC * mix(0.08, 0.20, smoothstep(0.12, 0.45, dot(skyC, vec3(0.3333)))) * (1.0 + 1.2 * vr) * (0.85 + 0.3 * smoothstep(0.0, 1.0, fract(yy / FH)))) * (1.0 + 0.30 * vf) * PW_TINT;   // v53 기본색
@@ -3568,14 +3529,14 @@ void glassLod(float u, float yy, float seed, float dk, vec3 skyC, out vec3 gc, o
   vec3 frameC = gAC * 1.05;
   gc = (vis * glassC + sp * spanC + frm * frameC) * dk;
   float lit = mix(0.32, step(0.68, hl), aP);
-  ge = vec3(1.0, 0.78, 0.46) * (lit * vis * uWinGlow * 0.55);
+  ge = vec3(1.0, 0.78, 0.46) * (lit * vis * uWinGlow * 0.35);   // [v57] 거울면: 야간 실내광 축소
   float foot = max(fxp, fyp);
   #if GLQ_NEW
-  float rfW = 0.92 * (1.0 - 0.12 * smoothstep(0.30, 0.70, foot));   // [G] 패널별 무작위 반사율 제거(연속 반사)
+  float rfW = 0.97 * (1.0 - 0.05 * smoothstep(0.30, 0.70, foot));   // [v57] 거울형: 반사율 0.92→0.97   // [G] 패널별 무작위 반사율 제거(연속 반사)
 #else
   float rfW = mix(0.95, 0.80 + 0.20 * hv, aP) * (1.0 - 0.12 * smoothstep(0.30, 0.70, foot));
 #endif
-  grf = vis * rfW + sp * 0.10 + frm * 0.30;
+  grf = vis * rfW + sp * 0.10 + frm * 0.12;   // [v57] 프레임·멀리언 반사 0.30→0.12: 반사에 덮여 사라지지 않게
   gvis = vis;
 }
 float hwin(float x, float hw, float w){ return 1.0 - smoothstep(hw - w, hw + w, abs(x)); }
@@ -3791,10 +3752,10 @@ vec3 pwGlass(vec3 wn, vec3 vv, vec3 T3, vec2 uv, vec2 pane, vec2 cid, float lit,
   float day = clamp(uWxDay, 0.0, 1.0), night = 1.0 - day;
   float gk = clamp(uWinGlow / 1.15, 0.0, 1.0);                       // 야간 1 / 노을 0.39 / 흐림 0.1 / 낮 0
   float fine = 1.0 - smoothstep(0.03, 0.10, w);                      // 창 한 칸이 픽셀보다 충분히 클 때만 디테일
-  vec3 tint = mix(vec3(1.0), gcol / max(max(gcol.r, max(gcol.g, gcol.b)), 1e-3), pFam < 0.5 ? 0.5 : 0.0);   // [v51] 커튼월은 청록/청색 코팅 틴트(색상 방향만, 밝기 유지)
+  vec3 tint = mix(vec3(1.0), gcol / max(max(gcol.r, max(gcol.g, gcol.b)), 1e-3), pFam < 0.5 ? 0.22 : 0.0);   // [v57] 유리 기본색은 약하게(반사 풍경이 주 시각요소)
   vec3 Tn = T3 / max(length(T3), 1e-4), Bn = cross(wn, Tn);
   vec3 gN = wn;
-  float wv = PW_WAVE * (1.0 - smoothstep(25.0, 110.0, cdist)) * fine;
+  float wv = PW_WAVE * (1.0 - smoothstep(25.0, 110.0, cdist)) * fine * (pFam < 0.5 ? 0.0 : 1.0);   // [v57] 커튼월: 패널별 굴곡 제거 → 인접 패널 반사가 끊기지 않고 이어짐
   if (wv > 0.0) {
     float wX = sin(uv.x * 6.2831 + pwH(cid + 3.1) * 6.28) * wv;
     float wY = cos(uv.y * 6.2831 + pwH(cid + 9.4) * 6.28) * wv;
@@ -3803,7 +3764,7 @@ vec3 pwGlass(vec3 wn, vec3 vv, vec3 T3, vec2 uv, vec2 pane, vec2 cid, float lit,
   vec3 d = vec3(dot(vv, Tn), vv.y, dot(vv, -wn));
   d = normalize(vec3(d.xy, max(d.z, 0.05)));
   vec3 inter = pwInteriorAvg(lit, lc, night, gk, uWxOc);
-  float roomK = (1.0 - smoothstep(lite ? 22.0 : 70.0, lite ? 55.0 : 180.0, cdist)) * fine;
+  float roomK = (1.0 - smoothstep(lite ? 22.0 : 70.0, lite ? 55.0 : 180.0, cdist)) * fine * (pFam < 0.5 ? 0.30 : 1.0);   // [v57] 커튼월: 실내 레이박스 비침 70% 감소(거울형)
   if (roomK > 0.01) inter = mix(inter, pwInterior(uv, cid, d, pane, lit, lc, blindOn, night, gk, uWxOc), roomK);
   float ndv = clamp(dot(gN, -vv), 0.0, 1.0);
   vec3 Rr = reflect(vv, gN);
@@ -4119,7 +4080,7 @@ void shopCell(float u, float y, float w, float gH, float SW, out float h, out ve
         float ug = dot(vLP.xz - vAnc, T3g.xz) + seed * 23.7;
         float gHg = gShopT > 0.5 ? (H < 22.0 ? 4.7 : (H < 70.0 ? 5.4 : 8.0)) : 0.0;
         vec3 glC_, glE_; float glV_;
-        glassLod(ug, y - gHg, seed, dkF, mix(fogColor, vec3(0.45, 0.62, 0.90), 0.45), glC_, glE_, glRf_, glV_);
+        glassLod(ug, y - gHg, seed, dkF, mix(fogColor, vec3(0.62, 0.68, 0.76), 0.25), glC_, glE_, glRf_, glV_);   // [v57] 단색 하늘색(파랑) 제거
         farC = glC_; totalEmissiveRadiance += glE_;
       }
 #if NUM_DIR_LIGHTS > 0
@@ -4331,7 +4292,7 @@ void shopCell(float u, float y, float w, float gH, float SW, out float h, out ve
     if (gls > 0.01) {
       vec2 pane_ = ground ? vec2(max(SW - 0.8, 1.0), 2.4) : (pFam < 0.5 ? vec2(max(pBW - 0.11, 0.5), max(pFH - pSill, 0.5)) : vec2(pWW, pWH));
       // PURE WINDOW: 방 레이-박스 + 프레넬 하늘 반사 (office 0.10 / apartment 0.08 / 상가 0.06)
-      vec3 gE_ = pwGlass(wn, vv, T3, uvW, pane_, cellId + seed * 1.37, lit, vec3(1.0), ground ? 0.0 : 1.0, cdist, w, ground ? 0.06 : (pFam < 0.5 ? 0.30 : 0.08), gGC, fogColor, Lw);
+      vec3 gE_ = pwGlass(wn, vv, T3, uvW, pane_, cellId + seed * 1.37, lit, vec3(1.0), ground ? 0.0 : 1.0, cdist, w, ground ? 0.06 : (pFam < 0.5 ? 0.82 : 0.08), gGC, fogColor, Lw);   // [v57] 커튼월 F0 0.30→0.82: 정면에서도 반사 우세
       emi += gE_ * gls * uWinQ;
     }
 #endif
@@ -4348,7 +4309,7 @@ void shopCell(float u, float y, float w, float gH, float SW, out float h, out ve
     if (pFam < 0.5) col = mix(col, gWC * 0.6, spd * 0.9);
 #ifndef GBUF
     if (!ground && gls > 0.01) {   // v25b: 유리가 너무 투명해 보이는 문제 — 실내 투과(방출광)를 약간 줄여 불투명도를 높인다
-      emi *= 0.80;
+      emi *= (pFam < 0.5 ? 0.60 : 0.80);   // [v57] 커튼월은 실내 투과를 더 줄여 불투명한 거울면으로
     }
 #endif
     col = mix(col, glassC, gls * (pFam < 0.5 ? 0.97 : 0.94) * uWinQ);
@@ -4402,7 +4363,7 @@ void shopCell(float u, float y, float w, float gH, float SW, out float h, out ve
     vec3 glE_ = vec3(0.0); float glR_ = 0.0;
     if (pFam < 0.5) {
       avg2 = mix(gWC, gGC, 0.5) * 0.75 * mix(0.62, 1.0, smoothstep(0.0, 40.0, y));   // v19
-      if (fk < 0.999) { vec3 glC_; float glV_; glassLod(u, yy, seed, mix(0.62, 1.0, smoothstep(0.0, 40.0, y)), mix(fogColor, vec3(0.45, 0.62, 0.90), 0.45), glC_, glE_, glR_, glV_); avg2 = glC_; }   // v44: 원거리 통유리 구조와 동일한 값으로 수렴(경계 이음새 제거)
+      if (fk < 0.999) { vec3 glC_; float glV_; glassLod(u, yy, seed, mix(0.62, 1.0, smoothstep(0.0, 40.0, y)), mix(fogColor, vec3(0.62, 0.68, 0.76), 0.25), glC_, glE_, glR_, glV_); avg2 = glC_; }   // v44: 원거리 통유리 구조와 동일한 값으로 수렴(경계 이음새 제거)
     }
     col = mix(avg2, col, fk); emi *= fk; gls *= fk;
     gls += glR_ * (1.0 - fk); emi += glE_ * (1.0 - fk);   // v44
@@ -10464,7 +10425,7 @@ function gfxBloomInit() {
           float pud = smoothstep(0.46, 0.62, pn);
           float wetG = wet * ground * (0.30 + 0.70 * pud);
           c *= 1.0 - 0.42 * wet * ground;
-          float refl = max(rf, wetG);
+          float refl = wetG;   // [v57] 유리는 외벽 셰이더(프로브/HRT)가 담당 → 환경맵 중복 반사 방지
           // --- 레이트레이싱 반사 합성 (HRT) ---
           if (hrtOn > 0.5) {
             // 하이브리드 반사 결과(사전곱 RGBA): C' = C·(1-A) + P
@@ -11135,7 +11096,7 @@ function __perfHudTick(now) {
     const fps = __perfFrames * 1000 / (now - __perfT); __perfFrames = 0; __perfT = now;
     let n = 0; scene.traverse(() => { n++; });
     const i = renderer.info, m = i.memory, r = i.render;
-    __perfEl.textContent = '[b10 shadow:' + (window.SHADOW_MODE || 'half') + ' mob' + (_FC_MOB ? '1' : '0') + '] fps ' + fps.toFixed(0) + '  PR ' + (GFX.pr || 0).toFixed(2) + '  D' + (window.PERF_DIST || 1).toFixed(2) + '\ngeo ' + m.geometries + '  tex ' + m.textures + '  prog ' + (i.programs ? i.programs.length : '-') + '\ncalls ' + r.calls + '  tris ' + (r.triangles / 1000).toFixed(0) + 'k  cpu ' + (window.__cpuMs || 0).toFixed(1) + 'ms\nscene ' + n + '  cells ' + (NM.cellMeshes ? NM.cellMeshes.length : '-') + '  fc ' + (typeof FC !== 'undefined' && FC.cells ? FC.cells.size : '-') + '\ncars ' + (TRF.cars ? TRF.cars.length : '-') + '  peds ' + (TRF.peds ? TRF.peds.length : '-') + '  cols ' + (NM.cellDone ? NM.cellDone.size : '-') + '\nancCells ' + spatialAnchorGrid._m.size + '  colCells ' + spatialColliderGrid._m.size + '  freed gs ' + window.__evictStat.gs + ' anc ' + window.__evictStat.anc + '\nGL ' + (window.__GLQ ? 'ABCDEFG'.charAt(window.__GLQ.idx) + ' b' + (window.__GLQ.base ? 53 : 52) + ' v' + (window.__GLQ.vari ? 53 : 52) + ' r' + window.__GLQ.refl + ' n' + window.__GLQ.nw + ' rce' + window.__GLQ.rce + ' env' + window.__GLQ.env : '-') + '  HRT ' + (window.HRT && HRT.enabled ? (HRT.hasHF ? 'on' : 'noHF') : 'off');
+    __perfEl.textContent = '[b10 shadow:' + (window.SHADOW_MODE || 'half') + ' mob' + (_FC_MOB ? '1' : '0') + '] fps ' + fps.toFixed(0) + '  PR ' + (GFX.pr || 0).toFixed(2) + '  D' + (window.PERF_DIST || 1).toFixed(2) + '\ngeo ' + m.geometries + '  tex ' + m.textures + '  prog ' + (i.programs ? i.programs.length : '-') + '\ncalls ' + r.calls + '  tris ' + (r.triangles / 1000).toFixed(0) + 'k  cpu ' + (window.__cpuMs || 0).toFixed(1) + 'ms\nscene ' + n + '  cells ' + (NM.cellMeshes ? NM.cellMeshes.length : '-') + '  fc ' + (typeof FC !== 'undefined' && FC.cells ? FC.cells.size : '-') + '\ncars ' + (TRF.cars ? TRF.cars.length : '-') + '  peds ' + (TRF.peds ? TRF.peds.length : '-') + '  cols ' + (NM.cellDone ? NM.cellDone.size : '-') + '\nancCells ' + spatialAnchorGrid._m.size + '  colCells ' + spatialColliderGrid._m.size + '  freed gs ' + window.__evictStat.gs + ' anc ' + window.__evictStat.anc + '\nHRT ' + (window.HRT && HRT.enabled ? (HRT.hasHF ? 'on' : 'noHF') : 'off');
   } catch (e) { __perfEl = null; window.__perfOff = true; }
 }
 function animate() {
@@ -13053,7 +13014,8 @@ function hrtBuildMaterials(u) {
       if (D > 2150.0) { gl_FragColor = vec4(0.0); return; }                       // 하늘: 반사 없음
       { float a1, a2, a3, a4; vec2 hx = vec2(0.5 / gsize.x, 0.0), hy = vec2(0.0, 0.5 / gsize.y);
         gDepth(uv + hx + hy, a1); gDepth(uv - hx + hy, a2); gDepth(uv + hx - hy, a3); gDepth(uv - hx - hy, a4);
-        rf = (max(rf, 0.0) + max(a1, 0.0) + max(a2, 0.0) + max(a3, 0.0) + max(a4, 0.0)) / 5.0; }
+        float rfC = max(rf, 0.0); rf = min((rfC + max(a1, 0.0) + max(a2, 0.0) + max(a3, 0.0) + max(a4, 0.0)) / 5.0, rfC + 0.04);   // [v57] 이웃 유리 반사율이 창틀/멀리언 픽셀로 번지는(고스트·투명 현상) 문제 방지
+        if (hfOn < 0.5) rf = 0.0; }   // [v57] 건물 높이장이 없으면 하늘만 비치는 환경맵으로 덮어쓰지 않고 외벽 셰이더의 실제 메시 프로브 반사를 쓴다
       vec3 vp = vPos(uv, D); vec3 wp = camPos + rotv(vp);
       vec2 tx = vec2(1.0 / gsize.x, 0.0), ty = vec2(0.0, 1.0 / gsize.y); float r1;
       float Dl = gDepth(uv - tx, r1), Dr = gDepth(uv + tx, r1), Du = gDepth(uv + ty, r1), Dd = gDepth(uv - ty, r1);
@@ -13095,14 +13057,14 @@ function hrtBuildMaterials(u) {
         } else if (hrtDbg > 0.5) rc = vec3(0.0, 0.9, 0.9);                           // 디버그: 광선이 빗나가 하늘(환경맵) 사용 = 청록
       }
 #if GLQ_REFL
-      if (rf > 0.03) rc = max(rc, skyC * 0.15);                                    // [glrefl] 하드코딩 청색 틴트 제거(유리 색조는 기본색이 담당) + 검게 죽는 히트 방지(하한 30%→15%)
-      float wGl = rf * mix(0.30, 0.90, fres);                                      // [glrefl] 정면 반사 45%→30%, 상한 1.05배→0.90: 유리 기본색이 반사에 덮이지 않게
+      if (rf > 0.03) rc = max(rc, skyC * 0.30);                                    // [glrefl] 하드코딩 청색 틴트 제거(유리 색조는 기본색이 담당) + 검게 죽는 히트 방지(하한 30%→15%)
+      float wGl = rf * mix(0.84, 0.97, fres);   // [v57] 거울형: 정면 30%→84%                                      // [glrefl] 정면 반사 45%→30%, 상한 1.05배→0.90: 유리 기본색이 반사에 덮이지 않게
 #else
       if (rf > 0.03) rc = max(rc * vec3(0.82, 0.93, 1.0), skyC * 0.30);           // 청색 유리 틴트 + 검게 죽는 히트 방지
       float wGl = rf * mix(0.45, 1.0, fres) * 1.05;                                // 통유리: 프레넬 비례(정면 ≈45%)
 #endif
       float wWt = wet * ground * (0.30 + 0.70 * pud) * mix(0.7, 1.0, fres) * 1.3;   // 젖은 노면
-      float w = clamp(max(wGl, wWt), 0.0, 0.95);
+      float w = clamp(max(wGl, wWt), 0.0, 0.97);
       if (hrtDbg > 0.5 && rf > 0.03) w = 0.95;
       if (gfl < 0.5) { float disc = max(max(abs(Dl - D), abs(Dr - D)), max(abs(Du - D), abs(Dd - D))) / max(D, 1.0); w *= 1.0 - smoothstep(0.015, 0.05, disc); }
       w *= 1.0 - smoothstep(1900.0, 2150.0, D);
@@ -13159,7 +13121,7 @@ function hrtDecide() {
   HRT.dtEma += (dt - HRT.dtEma) * 0.05;
   HRT.perf = Math.min(1, Math.max(0.5, 1 - (HRT.dtEma - 20) / 30));
   const mob = (typeof GFX_MOBILE !== 'undefined' && GFX_MOBILE);
-  const o = { scale: HRT.scale * (HRT.perf < 0.7 ? 0.75 : 1), iters: Math.max(16, Math.round((mob ? 40 : 64) * HRT.perf)) };
+  const o = { scale: HRT.scale, iters: mob ? 56 : 88 };   // [v57] 고정값: 프레임 시간에 따라 반복 횟수/해상도가 바뀌면 같은 반사가 건물↔하늘로 깜빡이고 버퍼 재할당 노이즈 발생
   HRT.stats = o; return o;
 }
 
