@@ -2552,7 +2552,7 @@ canvas { display: block; width: 100%; height: 100%; }
     <header class="st-brand">
       <h1 class="st-title"><span>Manhattan 1:1</span><span>Web-Swing</span></h1>
       <p class="st-sub">실제 크기의 맨해튼 위를 거미줄로 날아다니세요.</p>
-      <span id="game-version" class="st-ver">v47 · 통유리 레이트레이싱 반사(1프레임) · SSR 제거</span>
+      <span id="game-version" class="st-ver">v50 · 통유리 레이트레이싱 반사(1프레임) · 건물 끝 안개 페이드</span>
     </header>
 
     <nav class="st-menu" aria-label="메인 메뉴">
@@ -5113,8 +5113,9 @@ function nmFrame(dt) {
   if (!NMQ.err) { try { nmPump(); } catch (e) { NMQ.err = 1; console.warn('[NMQ] 분산 빌드 오류 → 기존 방식으로 복귀', e); } }
   NM.camT += dt; if (NM.camT < 0.3) return; NM.camT = 0;
   ldmTick();
-  const cx = camera.position.x, cz = camera.position.z, R = ((GFXU.chunk || 2300) + 250) * (window.PERF_DIST || 1);
+  const cx = camera.position.x, cz = camera.position.z, R = (GFXU.chunk || 2300) + 250;   // [v49] 설정한 거리 그대로 표시(자동 성능 조절이 거리를 깎지 않음)
   for (const c of NM.cellMeshes) c.mesh.visible = Math.hypot(c.x - cx, c.z - cz) < (c.r || R) + 300;
+  EDGE_FOG.u.value.set((GFXU.chunk || 2300) * 0.68, (GFXU.chunk || 2300) + 150);   // [v50] 가장자리 안개 페이드
   if (window.__winFar) window.__winFar.value = Math.min(2600, Math.max(250, gfxEffDetail() * 1.0));
   if (!NMQ.err) { nmQueueScan(); return; }
   const gx = Math.floor(player.pos.x / SPATIAL_CELL), gz = Math.floor(player.pos.z / SPATIAL_CELL);
@@ -7270,6 +7271,20 @@ function ldmPlace() {
 }
 
 let scene, camera, renderer, sunLight;
+// [v50] 청크 가장자리 안개 페이드: 건물/도로/지면 청크가 거리 기준으로 켜지고 꺼지는 경계를 안개색으로 서서히 덮는다.
+//  - fog 청크에 공유 유니폼 uEdgeFog(시작·끝 거리)를 추가 → fog 를 쓰는 모든 재질(건물 외벽·도로·지면·RGS 안개 포함)에 일괄 적용
+const EDGE_FOG = { u: { value: new THREE.Vector2(1e9, 2e9) } };   // 기본값: 비활성
+(function () {
+  const UU = THREE.UniformsUtils, oc = UU.clone, om = UU.merge;
+  const tag = (r) => { if (r && r.fogColor) r.uEdgeFog = EDGE_FOG.u; return r; };
+  UU.clone = function () { return tag(oc.apply(this, arguments)); };
+  UU.merge = function () { return tag(om.apply(this, arguments)); };
+  const SC = THREE.ShaderChunk;
+  SC.fog_pars_fragment = SC.fog_pars_fragment.replace('uniform vec3 fogColor;', 'uniform vec3 fogColor;\nuniform vec2 uEdgeFog;');
+  const dn = (SC.fog_pars_fragment.match(/varying\s+float\s+(\w+)/) || [0, 'fogDepth'])[1];   // three 버전에 따라 fogDepth / vFogDepth
+  const i = SC.fog_fragment.lastIndexOf('#endif');
+  SC.fog_fragment = SC.fog_fragment.slice(0, i) + 'gl_FragColor.rgb = mix( gl_FragColor.rgb, fogColor, smoothstep( uEdgeFog.x, uEdgeFog.y, ' + dn + ' ) );\n' + SC.fog_fragment.slice(i);
+})();
 let GROUND_Y = 0.0;
 
 const MIN_WEB_DISTANCE = 5.0;
@@ -10714,14 +10729,12 @@ function perfGovern(avg) {
   if (avg > 42) {                                   // 25fps 미만
     G.good = 0; if (G.cool > 0) return;
     if (G.n - G.lastUp < 8) G.wait = Math.min(40, G.wait * 2);   // 복구 직후 또 느려지면 복구 대기 늘림
-    if (d > 0.42) { window.PERF_DIST = Math.max(0.4, d - 0.12); G.cool = 2; }
-    else if (p > minF + 0.01) { window.__perfPR = Math.max(minF, p - 0.17); try { gfxSetPR(gfxMobPR()); } catch (e) {} G.cool = 3; }
+    if (p > minF + 0.01) { window.__perfPR = Math.max(minF, p - 0.17); try { gfxSetPR(gfxMobPR()); } catch (e) {} G.cool = 3; }
   } else if (avg < 37) {                            // 캡(30fps)을 안정적으로 지키는 중
     G.good++;
-    if (G.good >= G.wait && G.cool === 0 && (d < 1 || p < 1)) {
+    if (G.good >= G.wait && G.cool === 0 && p < 1) {
       G.good = 0; G.lastUp = G.n; G.cool = 2;
       if (p < 1) { window.__perfPR = Math.min(1, p + 0.17); try { gfxSetPR(gfxMobPR()); } catch (e) {} }
-      else window.PERF_DIST = Math.min(1, d + 0.08);
     }
   } else G.good = 0;
 }
@@ -12849,7 +12862,7 @@ const HRT = {
   scale: (typeof GFX_MOBILE !== 'undefined' && GFX_MOBILE) ? 0.4 : 0.6,   // 반사 버퍼 해상도 비율(고정). 누적/수렴이 없으므로 이동 중에도 같은 품질
   w: 0, h: 0, cur: null, mRefl: null, hdr: false,
   frame: 0, lastT: 0, dtEma: 16.7, perf: 1,
-  hf: null, hfFail: false, hasHF: false,
+  hf: null, hfFail: false, hasHF: false, debug: false,
   mode: 'raytrace', stats: {}
 };
 // 반사/템포럴 패스가 공유하는 GLSL 유틸 (G-buffer 디코딩, 뷰공간 복원, 투영)
@@ -12872,7 +12885,7 @@ function hrtBuildMaterials(u) {
     uniform sampler2D tG; uniform samplerCube tEnv;
     uniform highp sampler2D tH0, tH1, tH2, tH3, tH4;       // 건물 높이장 + 최대값 피라미드(레이트레이싱 가속구조)
     uniform vec2 gsize, uHFo; uniform vec4 uHFp;
-    uniform float tanHalf, aspect, gfl, hasEnv, wet, sunI, hrtEnc, hrtMaxL, hfOn, hrtGY, hrtGlow, hrtIters;
+    uniform float tanHalf, aspect, gfl, hasEnv, wet, sunI, hrtEnc, hrtMaxL, hfOn, hrtGY, hrtGlow, hrtIters, hrtDbg;
     uniform mat4 camWorld; uniform vec3 camPos, fogCol, sunDirW, sunCol, skyTop, skyHor;
     varying vec2 vUv;
     ${HRT_COMMON}
@@ -12993,9 +13006,11 @@ function hrtBuildMaterials(u) {
           vec3 sh = hitShade(P, M0, RW, skyC);
           float haze = 1.0 - exp(-length(P - o) * 0.0007);                         // 대기 원근: 멀수록 하늘색으로 수렴
           rc = mix(sh, skyC, haze);
-        }
+          if (hrtDbg > 0.5) rc = vec3(1.0, 0.0, 1.0);                                // 디버그: 광선이 건물/지면에 실제로 맞음 = 자홍
+        } else if (hrtDbg > 0.5) rc = vec3(0.0, 0.9, 0.9);                           // 디버그: 광선이 빗나가 하늘(환경맵) 사용 = 청록
       }
       float w = clamp(refl * mix(0.7, 1.0, fres) * 1.3, 0.0, 0.95);
+      if (hrtDbg > 0.5 && rf > 0.03) w = 0.95;
       if (gfl < 0.5) { float disc = max(max(abs(Dl - D), abs(Dr - D)), max(abs(Du - D), abs(Dd - D))) / max(D, 1.0); w *= 1.0 - smoothstep(0.015, 0.05, disc); }
       w *= 1.0 - smoothstep(1900.0, 2150.0, D);
       // 사전곱(premultiplied) 저장: 반사 없는 이웃과 섞여도 색이 번지지 않는다. hrtEnc는 8비트 폴백용 스케일.
@@ -13010,7 +13025,7 @@ function hrtBuildMaterials(u) {
       fogCol: u.fogCol, sunDirW: u.sunDirW, sunCol: u.sunCol, skyTop: u.skyTop, skyHor: u.skyHor,
       tH0: { value: dummy }, tH1: { value: dummy }, tH2: { value: dummy }, tH3: { value: dummy }, tH4: { value: dummy },
       uHFo: { value: new THREE.Vector2() }, uHFp: { value: new THREE.Vector4(1, 1, 1, 0.5) },
-      hfOn: { value: 0 }, hrtGY: { value: 0 }, hrtGlow: { value: 0 }, hrtIters: { value: 48 },
+      hfOn: { value: 0 }, hrtGY: { value: 0 }, hrtGlow: { value: 0 }, hrtIters: { value: 48 }, hrtDbg: { value: 0 },
       hrtEnc: { value: 1 }, hrtMaxL: { value: 6 } } });
 }
 
@@ -13067,6 +13082,7 @@ function hrtRender(u, W, H) {
   HRT.hasHF = !!hf; ru.hfOn.value = hf ? 1 : 0;
   if (hf) hf.bind(ru);
   ru.hrtIters.value = o.iters;
+  ru.hrtDbg.value = (HRT.debug || /[?&]rtdebug=1/.test(location.search)) ? 1 : 0;   // 디버그: ?rtdebug=1 또는 콘솔에서 HRT.debug=true
   ru.hrtGY.value = (typeof GROUND_Y === 'number') ? GROUND_Y : 0;
   ru.hrtGlow.value = (window.__winGlow && window.__winGlow.value) || 0;
   ru.hrtEnc.value = HRT.hdr ? 1 : 0.25; ru.hrtMaxL.value = HRT.hdr ? 6 : 4;
@@ -13393,8 +13409,8 @@ function rgsInstallFog(on) {
     if (!RGS_FOG.orig) RGS_FOG.orig = { fog_pars_vertex: SC.fog_pars_vertex, fog_vertex: SC.fog_vertex, fog_pars_fragment: SC.fog_pars_fragment, fog_fragment: SC.fog_fragment };
     SC.fog_pars_vertex = '#ifdef USE_FOG\nvarying float vFogDepth;\nvarying float vFogY;\n#endif';
     SC.fog_vertex = '#ifdef USE_FOG\nvFogDepth = -mvPosition.z;\nvFogY = cameraPosition.y + dot( viewMatrix[ 1 ].xyz, mvPosition.xyz );\n#endif';
-    SC.fog_pars_fragment = '#ifdef USE_FOG\nuniform vec3 fogColor;\nvarying float vFogDepth;\nvarying float vFogY;\n#ifdef FOG_EXP2\nuniform float fogDensity;\n#else\nuniform float fogNear;\nuniform float fogFar;\n#endif\n#endif';
-    SC.fog_fragment = '#ifdef USE_FOG\n#ifdef FOG_EXP2\nfloat hm = mix( .28, 1., exp( -max( vFogY, 0. ) * .0042 ) );\nfloat fk = fogDensity * vFogDepth * hm;\ngl_FragColor.rgb = gl_FragColor.rgb * exp( -fk * vec3( 1., .9, .76 ) ) + fogColor * ( 1. - exp( -fk * .92 ) );\n#else\ngl_FragColor.rgb = mix( gl_FragColor.rgb, fogColor, smoothstep( fogNear, fogFar, vFogDepth ) );\n#endif\n#endif';
+    SC.fog_pars_fragment = '#ifdef USE_FOG\nuniform vec3 fogColor;\nuniform vec2 uEdgeFog;\nvarying float vFogDepth;\nvarying float vFogY;\n#ifdef FOG_EXP2\nuniform float fogDensity;\n#else\nuniform float fogNear;\nuniform float fogFar;\n#endif\n#endif';
+    SC.fog_fragment = '#ifdef USE_FOG\n#ifdef FOG_EXP2\nfloat hm = mix( .28, 1., exp( -max( vFogY, 0. ) * .0042 ) );\nfloat fk = fogDensity * vFogDepth * hm;\ngl_FragColor.rgb = gl_FragColor.rgb * exp( -fk * vec3( 1., .9, .76 ) ) + fogColor * ( 1. - exp( -fk * .92 ) );\n#else\ngl_FragColor.rgb = mix( gl_FragColor.rgb, fogColor, smoothstep( fogNear, fogFar, vFogDepth ) );\n#endif\ngl_FragColor.rgb = mix( gl_FragColor.rgb, fogColor, smoothstep( uEdgeFog.x, uEdgeFog.y, vFogDepth ) );\n#endif';
   } else if (RGS_FOG.orig) {
     for (const k in RGS_FOG.orig) SC[k] = RGS_FOG.orig[k];
   }
