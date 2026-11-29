@@ -2553,7 +2553,7 @@ canvas { display: block; width: 100%; height: 100%; }
     <header class="st-brand">
       <h1 class="st-title"><span>Manhattan 1:1</span><span>Web-Swing</span></h1>
       <p class="st-sub">실제 크기의 맨해튼 위를 거미줄로 날아다니세요.</p>
-      <span id="game-version" class="st-ver">v53 · 원거리 통유리 LOD 수정 (유리색 보존 · 패널 반짝임 억제)</span>
+      <span id="game-version" class="st-ver">v54 · 유리 기본색 v52 복원 테스트 (GL 프리셋 A~F)</span>
     </header>
 
     <nav class="st-menu" aria-label="메인 메뉴">
@@ -2821,6 +2821,46 @@ canvas { display: block; width: 100%; height: 100%; }
 <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/examples/js/loaders/GLTFLoader.js"></script>
 <script>if(!(window.THREE&&THREE.GLTFLoader)){document.write('<script src="https://cdn.jsdelivr.net/npm/three@0.128.0/examples/js/loaders/GLTFLoader.js"><\/script>');}</script>
 <script>if(!(window.THREE&&THREE.GLTFLoader)){document.write('<script src="https://unpkg.com/three@0.128.0/examples/js/loaders/GLTFLoader.js"><\/script>');}</script>
+<script>
+/* [v54] 유리 LOD/반사 A/B 비교용 스위치. URL(?glp=N, ?glbase=52|53, ?glvar=52|53, ?glrefl=0|1, ?rce=0|1, ?env=52)이 저장값보다 우선.
+   화면 우측의 'GL x' 버튼을 누르면 다음 프리셋으로 바꾸고 다시 불러온다(아이폰에서 URL 없이 비교 가능). */
+(function () {
+  var q = location.search, g = function (k) { var m = q.match(new RegExp('[?&]' + k + '=([^&#]*)')); return m ? decodeURIComponent(m[1]) : null; };
+  var P = [
+    { n: 'A v54 기본: 기본색 v52 + 편차감소', base: 0, vari: 1, refl: 0, rce: 0, env: 53 },
+    { n: 'B v53: 기본색 v53 + 편차감소',      base: 1, vari: 1, refl: 0, rce: 0, env: 53 },
+    { n: 'C 유리 완전 v52: 기본색·편차 v52',   base: 0, vari: 0, refl: 0, rce: 0, env: 53 },
+    { n: 'D = A + 반사 분리(glrefl)',          base: 0, vari: 1, refl: 1, rce: 0, env: 53 },
+    { n: 'E = A + RCE 켬',                     base: 0, vari: 1, refl: 0, rce: 1, env: 53 },
+    { n: 'F = A + 파사드 envMap v52',          base: 0, vari: 1, refl: 0, rce: 0, env: 52 }
+  ];
+  var idx = 0;
+  try { var sv = g('glp'); if (sv == null) sv = localStorage.getItem('glp'); idx = parseInt(sv || '0', 10) || 0; } catch (e) {}
+  if (idx < 0 || idx >= P.length) idx = 0;
+  var c = {}; for (var k in P[idx]) c[k] = P[idx][k];
+  if (g('glbase') != null) c.base = g('glbase') === '53' ? 1 : 0;
+  if (g('glvar') != null) c.vari = g('glvar') === '52' ? 0 : 1;
+  if (g('glrefl') != null) c.refl = g('glrefl') === '1' ? 1 : 0;
+  if (g('rce') != null) c.rce = g('rce') === '1' ? 1 : 0;
+  if (g('env') != null) c.env = g('env') === '52' ? 52 : 53;
+  window.__GLQ = { idx: idx, name: c.n, base: c.base, vari: c.vari, refl: c.refl, rce: c.rce, env: c.env, presets: P };
+  function mk() {
+    try {
+      var b = document.createElement('button'); b.id = 'gl-cycle'; b.textContent = 'GL ' + 'ABCDEF'.charAt(idx);
+      b.title = c.n;
+      b.style.cssText = 'position:fixed;right:12px;top:208px;z-index:2147483000;padding:7px 12px;border-radius:999px;border:1px solid rgba(255,255,255,.55);background:rgba(0,0,0,.62);color:#7CFC9A;font:800 13px monospace;touch-action:manipulation;';
+      b.addEventListener('click', function (e) {
+        e.stopPropagation();
+        try { localStorage.setItem('glp', String((idx + 1) % P.length)); } catch (x) {}
+        var u = location.href.replace(/([?&])glp=[^&#]*&?/, '$1').replace(/[?&]$/, '');
+        if (u === location.href) location.reload(); else location.replace(u);
+      });
+      document.body.appendChild(b);
+    } catch (e) {}
+  }
+  if (document.body) mk(); else document.addEventListener('DOMContentLoaded', mk);
+})();
+</script>
 <script>
 // =============================================================================
 // 1. WGS84 타원체(GRS80) -> Three.js 로컬 접평면 좌표 변환기
@@ -3482,6 +3522,8 @@ float fbm(vec2 p){ return 0.5 * vn(p) + 0.25 * vn(p * 2.03 + 7.1) + 0.125 * vn(p
 float sb(float x, float a, float b, float w){ return smoothstep(a - w, a + w, x) * (1.0 - smoothstep(b - w, b + w, x)); }
 
 // ---- v44: 통유리 커튼월 LOD (화면 발자국 기반) ----
+#define GL_BASE53 ${window.__GLQ.base}
+#define GL_VAR53 ${window.__GLQ.vari}
 // glBox: 주기 P 안의 구간 [a,b] 를 폭 f(한 픽셀이 덮는 길이)로 정확히 적분(박스필터).
 //        패널이 픽셀보다 작아져도 층 줄무늬·수직 멀리언의 '평균 대비' 가 살아 있고, 계단/모아레가 생기지 않는다.
 float glBox(float c, float P, float a, float b, float f){
@@ -3505,8 +3547,16 @@ void glassLod(float u, float yy, float seed, float dk, vec3 skyC, out vec3 gc, o
   float vis = vx * vy, frm = clamp(1.0 - vis - sp, 0.0, 1.0);
   float hv = h21(vec2(ci, fi) + seed * 13.0), hl = h21(vec2(ci, fi) + seed * 7.0 + 3.1), hf = h21(vec2(fi, 17.0) + seed * 5.0);
   float aRx = 1.0 - smoothstep(0.12, 0.30, fxp), aRy = 1.0 - smoothstep(0.12, 0.30, fyp);   // [LOD-GLASS] 무작위 편차 전용 가중: 칸이 약 8px 이하→3px 로 줄어드는 구간에서 0 으로 (하드엣지 해시의 앨리어싱/반짝임 제거)
-  float aP = aRx * aRy, vr = (hv - 0.5) * aP, vf = (hf - 0.5) * aRy;
-  vec3 glassC = (gGC * 1.2 + vec3(0.03) + skyC * mix(0.08, 0.20, smoothstep(0.12, 0.45, dot(skyC, vec3(0.3333)))) * (1.0 + 1.2 * vr) * (0.85 + 0.3 * smoothstep(0.0, 1.0, fract(yy / FH)))) * (1.0 + 0.30 * vf) * PW_TINT;   // PURE WINDOW 평균 톤   // v44b: 투명한 유리색 + 하늘/주변 반사색(패널별 편차)
+#if GL_VAR53
+  float aP = aRx * aRy, vr = (hv - 0.5) * aP, vf = (hf - 0.5) * aRy;   // v53: 무작위 편차 대역제한
+#else
+  float aP = axA * ayA, vr = (hv - 0.5) * aP, vf = (hf - 0.5) * ayA;   // v52 원본
+#endif
+#if GL_BASE53
+  vec3 glassC = (gGC * 1.2 + vec3(0.03) + skyC * mix(0.08, 0.20, smoothstep(0.12, 0.45, dot(skyC, vec3(0.3333)))) * (1.0 + 1.2 * vr) * (0.85 + 0.3 * smoothstep(0.0, 1.0, fract(yy / FH)))) * (1.0 + 0.30 * vf) * PW_TINT;   // v53 기본색
+#else
+  vec3 glassC = (vec3(dot(gGC, vec3(0.3333)) * 0.35) + vec3(0.03) + skyC * mix(0.22, 0.58, smoothstep(0.12, 0.45, dot(skyC, vec3(0.3333)))) * (1.0 + 1.2 * vr) * (0.85 + 0.3 * smoothstep(0.0, 1.0, fract(yy / FH)))) * (1.0 + 0.30 * vf) * PW_TINT;   // v52 원본 기본색
+#endif   // PURE WINDOW 평균 톤   // v44b: 투명한 유리색 + 하늘/주변 반사색(패널별 편차)
   vec3 spanC = gWC * 0.9 * (1.0 + 0.30 * vf);
   vec3 frameC = gAC * 1.05;
   gc = (vis * glassC + sp * spanC + frm * frameC) * dk;
@@ -10561,7 +10611,7 @@ function gfxApplyEnv() {
     if (seen.has(m) || !m.isMeshStandardMaterial) return; seen.add(m);
     const want = GFX.quality !== 'low' ? GFX.envTex : null;
     if (m.envMap !== want) { m.envMap = want; m.needsUpdate = true; }
-    m.envMapIntensity = (window.HRT && HRT.hasHF && typeof LDM !== 'undefined' && LDM.facadeMats && LDM.facadeMats.indexOf(m) >= 0) ? 0.1 : (m.roughnessMap ? 0.9 : 0.4);   // [RT-GLASS]
+    m.envMapIntensity = (window.HRT && HRT.hasHF && !(window.__GLQ && __GLQ.env === 52) && typeof LDM !== 'undefined' && LDM.facadeMats && LDM.facadeMats.indexOf(m) >= 0) ? 0.1 : (m.roughnessMap ? 0.9 : 0.4);   // [RT-GLASS]
   }); });
 }
 function gfxApplyShadows() {
@@ -11074,7 +11124,7 @@ function __perfHudTick(now) {
     const fps = __perfFrames * 1000 / (now - __perfT); __perfFrames = 0; __perfT = now;
     let n = 0; scene.traverse(() => { n++; });
     const i = renderer.info, m = i.memory, r = i.render;
-    __perfEl.textContent = '[b10 shadow:' + (window.SHADOW_MODE || 'half') + ' mob' + (_FC_MOB ? '1' : '0') + '] fps ' + fps.toFixed(0) + '  PR ' + (GFX.pr || 0).toFixed(2) + '  D' + (window.PERF_DIST || 1).toFixed(2) + '\ngeo ' + m.geometries + '  tex ' + m.textures + '  prog ' + (i.programs ? i.programs.length : '-') + '\ncalls ' + r.calls + '  tris ' + (r.triangles / 1000).toFixed(0) + 'k  cpu ' + (window.__cpuMs || 0).toFixed(1) + 'ms\nscene ' + n + '  cells ' + (NM.cellMeshes ? NM.cellMeshes.length : '-') + '  fc ' + (typeof FC !== 'undefined' && FC.cells ? FC.cells.size : '-') + '\ncars ' + (TRF.cars ? TRF.cars.length : '-') + '  peds ' + (TRF.peds ? TRF.peds.length : '-') + '  cols ' + (NM.cellDone ? NM.cellDone.size : '-') + '\nancCells ' + spatialAnchorGrid._m.size + '  colCells ' + spatialColliderGrid._m.size + '  freed gs ' + window.__evictStat.gs + ' anc ' + window.__evictStat.anc;
+    __perfEl.textContent = '[b10 shadow:' + (window.SHADOW_MODE || 'half') + ' mob' + (_FC_MOB ? '1' : '0') + '] fps ' + fps.toFixed(0) + '  PR ' + (GFX.pr || 0).toFixed(2) + '  D' + (window.PERF_DIST || 1).toFixed(2) + '\ngeo ' + m.geometries + '  tex ' + m.textures + '  prog ' + (i.programs ? i.programs.length : '-') + '\ncalls ' + r.calls + '  tris ' + (r.triangles / 1000).toFixed(0) + 'k  cpu ' + (window.__cpuMs || 0).toFixed(1) + 'ms\nscene ' + n + '  cells ' + (NM.cellMeshes ? NM.cellMeshes.length : '-') + '  fc ' + (typeof FC !== 'undefined' && FC.cells ? FC.cells.size : '-') + '\ncars ' + (TRF.cars ? TRF.cars.length : '-') + '  peds ' + (TRF.peds ? TRF.peds.length : '-') + '  cols ' + (NM.cellDone ? NM.cellDone.size : '-') + '\nancCells ' + spatialAnchorGrid._m.size + '  colCells ' + spatialColliderGrid._m.size + '  freed gs ' + window.__evictStat.gs + ' anc ' + window.__evictStat.anc + '\nGL ' + (window.__GLQ ? 'ABCDEF'.charAt(window.__GLQ.idx) + ' b' + (window.__GLQ.base ? 53 : 52) + ' v' + (window.__GLQ.vari ? 53 : 52) + ' r' + window.__GLQ.refl + ' rce' + window.__GLQ.rce + ' env' + window.__GLQ.env : '-') + '  HRT ' + (window.HRT && HRT.enabled ? (HRT.hasHF ? 'on' : 'noHF') : 'off');
   } catch (e) { __perfEl = null; window.__perfOff = true; }
 }
 function animate() {
@@ -12889,6 +12939,7 @@ function hrtBuildMaterials(u) {
     uniform sampler2D tG; uniform samplerCube tEnv;
     uniform highp sampler2D tH0, tH1, tH2, tH3, tH4;       // 건물 높이장 + 최대값 피라미드(레이트레이싱 가속구조)
     uniform vec2 gsize, uHFo; uniform vec4 uHFp;
+    #define GL_REFL ${window.__GLQ.refl}
     uniform float tanHalf, aspect, gfl, hasEnv, wet, sunI, hrtEnc, hrtMaxL, hfOn, hrtGY, hrtGlow, hrtIters, hrtDbg;
     uniform mat4 camWorld; uniform vec3 camPos, fogCol, sunDirW, sunCol, skyTop, skyHor;
     varying vec2 vUv;
@@ -13013,8 +13064,13 @@ function hrtBuildMaterials(u) {
           if (hrtDbg > 0.5) rc = vec3(1.0, 0.0, 1.0);                                // 디버그: 광선이 건물/지면에 실제로 맞음 = 자홍
         } else if (hrtDbg > 0.5) rc = vec3(0.0, 0.9, 0.9);                           // 디버그: 광선이 빗나가 하늘(환경맵) 사용 = 청록
       }
+#if GL_REFL
+      if (rf > 0.03) rc = max(rc, skyC * 0.15);                                    // [glrefl] 하드코딩 청색 틴트 제거(유리 색조는 기본색이 담당) + 검게 죽는 히트 방지(하한 30%→15%)
+      float wGl = rf * mix(0.30, 0.90, fres);                                      // [glrefl] 정면 반사 45%→30%, 상한 1.05배→0.90: 유리 기본색이 반사에 덮이지 않게
+#else
       if (rf > 0.03) rc = max(rc * vec3(0.82, 0.93, 1.0), skyC * 0.30);           // 청색 유리 틴트 + 검게 죽는 히트 방지
       float wGl = rf * mix(0.45, 1.0, fres) * 1.05;                                // 통유리: 프레넬 비례(정면 ≈45%)
+#endif
       float wWt = wet * ground * (0.30 + 0.70 * pud) * mix(0.7, 1.0, fres) * 1.3;   // 젖은 노면
       float w = clamp(max(wGl, wWt), 0.0, 0.95);
       if (hrtDbg > 0.5 && rf > 0.03) w = 0.95;
@@ -13087,7 +13143,7 @@ function hrtRender(u, W, H) {
   HRT.frame = (HRT.frame + 1) % 4096;
   const ru = HRT.mRefl.uniforms, hf = hrtHF();
   HRT.hasHF = !!hf; ru.hfOn.value = hf ? 1 : 0; if (hf) HRT.lastRT = performance.now();
-  { const k = hf ? 0.1 : 0.9; if (HRT._fk !== k && typeof LDM !== 'undefined' && LDM.facadeMats) { HRT._fk = k; for (const fm of LDM.facadeMats) fm.envMapIntensity = k; } }   // [RT-GLASS] 통유리 큐브맵 반사 제거(RT 가 대체)
+  { const k = (hf && !(window.__GLQ && __GLQ.env === 52)) ? 0.1 : 0.9; if (HRT._fk !== k && typeof LDM !== 'undefined' && LDM.facadeMats) { HRT._fk = k; for (const fm of LDM.facadeMats) fm.envMapIntensity = k; } }   // [RT-GLASS] 통유리 큐브맵 반사 제거(RT 가 대체)
   if (hf) hf.bind(ru);
   ru.hrtIters.value = o.iters;
   ru.hrtDbg.value = (HRT.debug || /[?&]rtdebug=1/.test(location.search)) ? 1 : 0;   // 디버그: ?rtdebug=1 또는 콘솔에서 HRT.debug=true
@@ -15833,7 +15889,7 @@ if (typeof module !== 'undefined' && module.exports) module.exports = RealisticC
   const KEY = 'rceSettings';
   const S = { on: true, ssao: true, ssr: true, bloom: true, rts: true, sun1: true };
   try { Object.assign(S, JSON.parse(localStorage.getItem(KEY) || '{}')); } catch (e) {}
-  if (!/[?&]rce=1/.test(location.search)) S.on = false;   // [RT-GLASS] RCE 는 유리를 큐브맵으로 반사하고 품질을 ultra(HRT 없음)로 강제한다 → 기본 OFF, 유리는 HRT 레이트레이싱. 필요하면 ?rce=1
+  if (!(/[?&]rce=1/.test(location.search) || (window.__GLQ && __GLQ.rce === 1))) S.on = false;   // [RT-GLASS] RCE 는 유리를 큐브맵으로 반사하고 품질을 ultra(HRT 없음)로 강제한다 → 기본 OFF, 유리는 HRT 레이트레이싱. 필요하면 ?rce=1
   const save = () => { try { localStorage.setItem(KEY, JSON.stringify(S)); } catch (e) {} };
   let rce = null, prevQ = null, queue = [], uiSync = () => {};
   const MOBILE = () => (typeof GFX_MOBILE !== 'undefined' && GFX_MOBILE);
