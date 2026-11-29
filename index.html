@@ -2552,7 +2552,7 @@ canvas { display: block; width: 100%; height: 100%; }
     <header class="st-brand">
       <h1 class="st-title"><span>Manhattan 1:1</span><span>Web-Swing</span></h1>
       <p class="st-sub">실제 크기의 맨해튼 위를 거미줄로 날아다니세요.</p>
-      <span id="game-version" class="st-ver">v51 · 통유리 반사율/틴트 개선 · 레이트레이싱 반사(1프레임)</span>
+      <span id="game-version" class="st-ver">v52 · 낡은 큐브맵 반사 제거 · 통유리 레이트레이싱 반사(1프레임)</span>
     </header>
 
     <nav class="st-menu" aria-label="메인 메뉴">
@@ -3428,10 +3428,11 @@ window.PW_PROBE = PW_PROBE;
 function pwProbeUpdate() {
   const P = PW_PROBE;
   if (!P.enabled) { P.on.value = 0; return; }
+  if (window.HRT && HRT.enabled && HRT.hasHF && performance.now() - (HRT.lastRT || 0) < 400) { P.on.value = 0; return; }   // [v52] 레이트레이싱 반사가 돌고 있으면 낡은(수십~수백 프레임 전) 큐브맵 반사는 끄고 하늘+실시간 광선 반사만 쓴다
   if (typeof player === 'undefined' || !player || typeof renderer === 'undefined' || !renderer || typeof scene === 'undefined' || !scene || typeof camera === 'undefined' || !camera) return;
   if (!P.cc) {
     const mob = typeof GFX_MOBILE !== 'undefined' && GFX_MOBILE, res = mob ? 64 : 128;
-    P.gap = mob ? 120 : 40; P.pos = new THREE.Vector3();
+    P.gap = mob ? 45 : 12; P.pos = new THREE.Vector3();
     for (let i = 0; i < 2; i++) P.rt[i] = new THREE.WebGLCubeRenderTarget(res, { generateMipmaps: true, minFilter: THREE.LinearMipmapLinearFilter });
     P.cc = new THREE.CubeCamera(2, 2600, P.rt[0]);
   }
@@ -10558,7 +10559,7 @@ function gfxApplyEnv() {
     if (seen.has(m) || !m.isMeshStandardMaterial) return; seen.add(m);
     const want = GFX.quality !== 'low' ? GFX.envTex : null;
     if (m.envMap !== want) { m.envMap = want; m.needsUpdate = true; }
-    m.envMapIntensity = m.roughnessMap ? 0.9 : 0.4;
+    m.envMapIntensity = (window.HRT && HRT.hasHF && typeof LDM !== 'undefined' && LDM.facadeMats && LDM.facadeMats.indexOf(m) >= 0) ? 0.1 : (m.roughnessMap ? 0.9 : 0.4);   // [RT-GLASS]
   }); });
 }
 function gfxApplyShadows() {
@@ -13083,7 +13084,8 @@ function hrtRender(u, W, H) {
   if (!HRT.cur || Math.abs(w - HRT.w) > 2 || Math.abs(h - HRT.h) > 2) hrtAlloc(w, h);
   HRT.frame = (HRT.frame + 1) % 4096;
   const ru = HRT.mRefl.uniforms, hf = hrtHF();
-  HRT.hasHF = !!hf; ru.hfOn.value = hf ? 1 : 0;
+  HRT.hasHF = !!hf; ru.hfOn.value = hf ? 1 : 0; if (hf) HRT.lastRT = performance.now();
+  { const k = hf ? 0.1 : 0.9; if (HRT._fk !== k && typeof LDM !== 'undefined' && LDM.facadeMats) { HRT._fk = k; for (const fm of LDM.facadeMats) fm.envMapIntensity = k; } }   // [RT-GLASS] 통유리 큐브맵 반사 제거(RT 가 대체)
   if (hf) hf.bind(ru);
   ru.hrtIters.value = o.iters;
   ru.hrtDbg.value = (HRT.debug || /[?&]rtdebug=1/.test(location.search)) ? 1 : 0;   // 디버그: ?rtdebug=1 또는 콘솔에서 HRT.debug=true
@@ -15829,6 +15831,7 @@ if (typeof module !== 'undefined' && module.exports) module.exports = RealisticC
   const KEY = 'rceSettings';
   const S = { on: true, ssao: true, ssr: true, bloom: true, rts: true, sun1: true };
   try { Object.assign(S, JSON.parse(localStorage.getItem(KEY) || '{}')); } catch (e) {}
+  if (!/[?&]rce=1/.test(location.search)) S.on = false;   // [RT-GLASS] RCE 는 유리를 큐브맵으로 반사하고 품질을 ultra(HRT 없음)로 강제한다 → 기본 OFF, 유리는 HRT 레이트레이싱. 필요하면 ?rce=1
   const save = () => { try { localStorage.setItem(KEY, JSON.stringify(S)); } catch (e) {} };
   let rce = null, prevQ = null, queue = [], uiSync = () => {};
   const MOBILE = () => (typeof GFX_MOBILE !== 'undefined' && GFX_MOBILE);
