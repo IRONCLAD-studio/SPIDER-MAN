@@ -2552,7 +2552,7 @@ canvas { display: block; width: 100%; height: 100%; }
     <header class="st-brand">
       <h1 class="st-title"><span>Manhattan 1:1</span><span>Web-Swing</span></h1>
       <p class="st-sub">실제 크기의 맨해튼 위를 거미줄로 날아다니세요.</p>
-      <span id="game-version" class="st-ver">v50 · 통유리 레이트레이싱 반사(1프레임) · 건물 끝 안개 페이드</span>
+      <span id="game-version" class="st-ver">v51 · 통유리 반사율/틴트 개선 · 레이트레이싱 반사(1프레임)</span>
     </header>
 
     <nav class="st-menu" aria-label="메인 메뉴">
@@ -3503,7 +3503,7 @@ void glassLod(float u, float yy, float seed, float dk, vec3 skyC, out vec3 gc, o
   float vis = vx * vy, frm = clamp(1.0 - vis - sp, 0.0, 1.0);
   float hv = h21(vec2(ci, fi) + seed * 13.0), hl = h21(vec2(ci, fi) + seed * 7.0 + 3.1), hf = h21(vec2(fi, 17.0) + seed * 5.0);
   float aP = axA * ayA, vr = (hv - 0.5) * aP, vf = (hf - 0.5) * ayA;
-  vec3 glassC = (vec3(dot(gGC, vec3(0.3333)) * 0.35) + vec3(0.03) + skyC * 0.22 * (1.0 + 1.2 * vr) * (0.85 + 0.3 * smoothstep(0.0, 1.0, fract(yy / FH)))) * (1.0 + 0.30 * vf) * PW_TINT;   // PURE WINDOW 평균 톤   // v44b: 투명한 유리색 + 하늘/주변 반사색(패널별 편차)
+  vec3 glassC = (vec3(dot(gGC, vec3(0.3333)) * 0.35) + vec3(0.03) + skyC * mix(0.22, 0.58, smoothstep(0.12, 0.45, dot(skyC, vec3(0.3333)))) * (1.0 + 1.2 * vr) * (0.85 + 0.3 * smoothstep(0.0, 1.0, fract(yy / FH)))) * (1.0 + 0.30 * vf) * PW_TINT;   // PURE WINDOW 평균 톤   // v44b: 투명한 유리색 + 하늘/주변 반사색(패널별 편차)
   vec3 spanC = gWC * 0.9 * (1.0 + 0.30 * vf);
   vec3 frameC = gAC * 1.05;
   gc = (vis * glassC + sp * spanC + frm * frameC) * dk;
@@ -3727,7 +3727,7 @@ vec3 pwGlass(vec3 wn, vec3 vv, vec3 T3, vec2 uv, vec2 pane, vec2 cid, float lit,
   float day = clamp(uWxDay, 0.0, 1.0), night = 1.0 - day;
   float gk = clamp(uWinGlow / 1.15, 0.0, 1.0);                       // 야간 1 / 노을 0.39 / 흐림 0.1 / 낮 0
   float fine = 1.0 - smoothstep(0.03, 0.10, w);                      // 창 한 칸이 픽셀보다 충분히 클 때만 디테일
-  vec3 tint = PW_TINT;   // 건물별 유리색 제거
+  vec3 tint = mix(vec3(1.0), gcol / max(max(gcol.r, max(gcol.g, gcol.b)), 1e-3), pFam < 0.5 ? 0.5 : 0.0);   // [v51] 커튼월은 청록/청색 코팅 틴트(색상 방향만, 밝기 유지)
   vec3 Tn = T3 / max(length(T3), 1e-4), Bn = cross(wn, Tn);
   vec3 gN = wn;
   float wv = PW_WAVE * (1.0 - smoothstep(25.0, 110.0, cdist)) * fine;
@@ -3747,6 +3747,7 @@ vec3 pwGlass(vec3 wn, vec3 vv, vec3 T3, vec2 uv, vec2 pane, vec2 cid, float lit,
 #ifndef GBUF
   if (uPwProbeOn > 0.5) refl = textureCube(uPwProbe, Rr, 1.0).rgb;   // 실제 주변 건물·하늘
 #endif
+  refl = max(refl, pwSky(Rr, hz, 0.35, sunD, day, uWxOc) * (0.5 * day));   // [v51] 낮: 검은 반사 방지(대기 원근 베일)
   vec3 col = pwCompose(inter, refl, ndv, f0, tint);
   float e = min(min(uv.x, 1.0 - uv.x), min(uv.y, 1.0 - uv.y));
   col *= mix(1.0, mix(0.65, 1.0, smoothstep(0.0, 0.05, e)), fine);   // 창틀 테두리 미세 그림자
@@ -4026,7 +4027,7 @@ void shopCell(float u, float y, float w, float gH, float SW, out float h, out ve
           vec3 glassC = gGC * (pFam < 0.5 ? 1.7 : 1.1) * (0.75 + 0.55 * hv) * dkF;
           glassC = mix(glassC, mix(vec3(0.20, 0.19, 0.17), vec3(1.0, 0.78, 0.46) * 0.55, step(0.68, hv2)) * 0.8, 0.72);   // v8: 근거리 창 톤과 일치
           if (pFam < 0.5) {   // v19: 유리는 어둡게, 반사는 에미시브로, 밤에만 켜진 창
-            glassC = gGC * 0.45 * dkF; wallC = gWC * 0.7 * dkF;
+            glassC = (gGC * 0.45 + fogColor * 0.38 * cwDay_) * dkF; wallC = gWC * 0.7 * dkF;   // [v51] 낮엔 하늘 반사색 추가
             glassC = mix(glassC, vec3(1.0, 0.78, 0.46) * 0.55, step(0.68, hv2) * (1.0 - cwDay_) * 0.85);
           }
           {   // v43: 건물마다 벽 색 변화(적갈색 벽돌/베이지/회색) + 창은 더 어둡게 → 멀리서도 레퍼런스처럼 격자가 읽히게
@@ -4266,7 +4267,7 @@ void shopCell(float u, float y, float w, float gH, float SW, out float h, out ve
     if (gls > 0.01) {
       vec2 pane_ = ground ? vec2(max(SW - 0.8, 1.0), 2.4) : (pFam < 0.5 ? vec2(max(pBW - 0.11, 0.5), max(pFH - pSill, 0.5)) : vec2(pWW, pWH));
       // PURE WINDOW: 방 레이-박스 + 프레넬 하늘 반사 (office 0.10 / apartment 0.08 / 상가 0.06)
-      vec3 gE_ = pwGlass(wn, vv, T3, uvW, pane_, cellId + seed * 1.37, lit, vec3(1.0), ground ? 0.0 : 1.0, cdist, w, ground ? 0.06 : (pFam < 0.5 ? 0.10 : 0.08), gGC, fogColor, Lw);
+      vec3 gE_ = pwGlass(wn, vv, T3, uvW, pane_, cellId + seed * 1.37, lit, vec3(1.0), ground ? 0.0 : 1.0, cdist, w, ground ? 0.06 : (pFam < 0.5 ? 0.30 : 0.08), gGC, fogColor, Lw);
       emi += gE_ * gls * uWinQ;
     }
 #endif
@@ -12999,7 +13000,7 @@ function hrtBuildMaterials(u) {
       skyC *= 1.0 - 0.6 * pow(max(dot(RW, normalize(sunDirW)), 0.0), 10.0); skyC = min(skyC, vec3(0.9));   // 반사 속 태양/하늘 과노출 억제
       // --- 레이트레이싱: 표면에서 거울 방향으로 월드 광선을 쏴서 건물/지면과의 실제 교차점을 구한다
       vec3 rc = skyC;
-      if (hfOn > 0.5 && rf > 0.03) {                                               // 통유리 커튼월 픽셀만 레이트레이싱
+      if (hfOn > 0.5 && rf > 0.03) {   // 통유리 커튼월 픽셀만 레이트레이싱                                               // 통유리 커튼월 픽셀만 레이트레이싱
         vec3 o = wp + nW * 1.2, P; float M0;
         float selfM = max(hfH0(wp.xz - nW.xz * 1.0), max(hfH0(wp.xz - nW.xz * 2.0), hfH0(wp.xz - nW.xz * 3.0)));
         if (rtTrace(o, RW, selfM, P, M0)) {
@@ -13009,7 +13010,10 @@ function hrtBuildMaterials(u) {
           if (hrtDbg > 0.5) rc = vec3(1.0, 0.0, 1.0);                                // 디버그: 광선이 건물/지면에 실제로 맞음 = 자홍
         } else if (hrtDbg > 0.5) rc = vec3(0.0, 0.9, 0.9);                           // 디버그: 광선이 빗나가 하늘(환경맵) 사용 = 청록
       }
-      float w = clamp(refl * mix(0.7, 1.0, fres) * 1.3, 0.0, 0.95);
+      if (rf > 0.03) rc = max(rc * vec3(0.82, 0.93, 1.0), skyC * 0.30);           // 청색 유리 틴트 + 검게 죽는 히트 방지
+      float wGl = rf * mix(0.45, 1.0, fres) * 1.05;                                // 통유리: 프레넬 비례(정면 ≈45%)
+      float wWt = wet * ground * (0.30 + 0.70 * pud) * mix(0.7, 1.0, fres) * 1.3;   // 젖은 노면
+      float w = clamp(max(wGl, wWt), 0.0, 0.95);
       if (hrtDbg > 0.5 && rf > 0.03) w = 0.95;
       if (gfl < 0.5) { float disc = max(max(abs(Dl - D), abs(Dr - D)), max(abs(Du - D), abs(Dd - D))) / max(D, 1.0); w *= 1.0 - smoothstep(0.015, 0.05, disc); }
       w *= 1.0 - smoothstep(1900.0, 2150.0, D);
