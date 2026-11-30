@@ -2553,7 +2553,7 @@ canvas { display: block; width: 100%; height: 100%; }
     <header class="st-brand">
       <h1 class="st-title"><span>Manhattan 1:1</span><span>Web-Swing</span></h1>
       <p class="st-sub">실제 크기의 맨해튼 위를 거미줄로 날아다니세요.</p>
-      <span id="game-version" class="st-ver">v54 · 실제 메시 기반 통유리 반사 (유리 그래픽 시스템 재구축)</span>
+      <span id="game-version" class="st-ver">v55 · 창문 반사에 건물이 나오도록 수정 (반사 큐브 피드백 루프 제거)</span>
     </header>
 
     <nav class="st-menu" aria-label="메인 메뉴">
@@ -3475,6 +3475,10 @@ function rmrCaptureFace(slot, face) {
   const cc = R._cc || (R._cc = new THREE.Color()); renderer.getClearColor(cc); const ca = renderer.getClearAlpha();
   const tmp = [];
   const hide = (list) => { for (const o of list) if (o.visible) { o.visible = false; tmp.push(o); } };
+  // [v55] 피드백 루프 방지: 지금 그리는 슬롯의 텍스처가 반사 유니폼(uRmrCol/Dst/ColB/DstB)에 물려 있으면 WebGL 이 그 드로우콜을 통째로 버린다
+  //   (동적 분기로 안 읽어도 검증 대상). RMR 셰이더를 쓰는 건물·랜드마크만 사라져 '지면만 있고 건물이 없는' 반사가 되던 원인 → 촬영 중엔 해당 유니폼을 null 로 풀어 둔다.
+  const U_ = R.U, wCol = slot.col.texture, wDst = slot.dst.texture, uKeys = ['uRmrCol', 'uRmrDst', 'uRmrColB', 'uRmrDstB'], uSave = {};
+  for (const k of uKeys) { const v = U_[k].value; uSave[k] = v; if (v === wCol || v === wDst) U_[k].value = null; }
   renderer.shadowMap.autoUpdate = false; renderer.shadowMap.needsUpdate = false; renderer.xr.enabled = false;
   try {
     // ① 색: 실제 씬 그대로(플레이어·웹·마커 등 FX 만 제외)
@@ -3487,6 +3491,7 @@ function rmrCaptureFace(slot, face) {
     renderer.setClearColor(0xffffff, 1);
     renderer.setRenderTarget(slot.dst, face); renderer.clear(true, true, true); renderer.render(scene, cam);
   } finally {
+    for (const k of uKeys) U_[k].value = uSave[k];
     for (const o of tmp) o.visible = true;
     scene.overrideMaterial = ov; scene.background = bg;
     renderer.setClearColor(cc, ca); renderer.setRenderTarget(prevRT);
