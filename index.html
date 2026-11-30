@@ -2553,7 +2553,7 @@ canvas { display: block; width: 100%; height: 100%; }
     <header class="st-brand">
       <h1 class="st-title"><span>Manhattan 1:1</span><span>Web-Swing</span></h1>
       <p class="st-sub">실제 크기의 맨해튼 위를 거미줄로 날아다니세요.</p>
-      <span id="game-version" class="st-ver">v55 · 창문 반사에 건물이 나오도록 수정 (반사 큐브 피드백 루프 제거)</span>
+      <span id="game-version" class="st-ver">v57 · 창문 반사: 실제 메시 래스터 기반 추적 + 원거리도 실제 렌더 색 사용</span>
     </header>
 
     <nav class="st-menu" aria-label="메인 메뉴">
@@ -3419,6 +3419,7 @@ const RMR = {
     uRmrColB: { value: null }, uRmrDstB: { value: null }, uRmrCB: { value: new THREE.Vector3() },   // 직전 프로브(교체 시 크로스페이드용)
     uRmrP: { value: new THREE.Vector4(0, 3200, 520, 1) },      // x: 프로브 준비(0/1) · y: 거리 범위(m) · z: 최대 추적 거리(m) · w: 새 프로브 비중(0→1, 교체 크로스페이드)
     uRmrQ: { value: new THREE.Vector4(256, 0, 0, 0) },          // x: 큐브 면 해상도
+    uRmhT: { value: null }, uRmhC: { value: new THREE.Vector4(0, 0, 480, 1) }, uRmhOn: { value: 0 },   // [v56] 탑다운 높이맵(레이 추적용): C = (중심 x, 중심 z, 반폭 m, 텍셀 m)
     uRmrHz: { value: new THREE.Color(0.7, 0.8, 0.9) }, uRmrZen: { value: new THREE.Color(0.3, 0.5, 0.8) }   // 프로브가 준비되기 전 1~2프레임 동안만 쓰는 임시 하늘색(건물 없음)
   },
   slots: [null, null], cur: -1, cap: 0, face: 0, wait: 0, curT: 0, capPos: null, curPos: null, cc: null, distMat: null, key: '',
@@ -3498,6 +3499,47 @@ function rmrCaptureFace(slot, face) {
     renderer.shadowMap.autoUpdate = sa; renderer.shadowMap.needsUpdate = sn; renderer.xr.enabled = xr;
   }
 }
+// [v56] 탑다운 높이맵: 카메라 주변 ±480m 를 위에서 정사영으로 찍어 '그 지점의 가장 높은 표면의 월드 높이'를 16bit 로 저장한다.
+function rmhAlloc() {
+  const R = RMR, mob = typeof GFX_MOBILE !== 'undefined' && GFX_MOBILE;
+  const res = parseInt(new URLSearchParams(location.search).get('rmhres')) || (mob ? 1024 : 2048), E = 480;   // ?rmhres=2048 로 조절
+  const cam = new THREE.OrthographicCamera(-E, E, E, -E, 1, 2000); cam.up.set(0, 0, -1);
+  R.hf = {
+    res, E, tx: 2 * E / res, cx: 0, cz: 0, t: -1e9, cam,
+    rt: new THREE.WebGLRenderTarget(res, res, { minFilter: THREE.NearestFilter, magFilter: THREE.NearestFilter, format: THREE.RGBAFormat, type: THREE.UnsignedByteType, depthBuffer: true, stencilBuffer: false, generateMipmaps: false }),
+    mat: new THREE.ShaderMaterial({
+      side: THREE.DoubleSide, fog: false, lights: false, transparent: false,
+      vertexShader: 'varying float vY;\nvoid main(){ vec4 lp = vec4(position, 1.0);\n#ifdef USE_INSTANCING\n lp = instanceMatrix * lp;\n#endif\n vec4 wp = modelMatrix * lp; vY = wp.y; gl_Position = projectionMatrix * viewMatrix * wp; }',
+      fragmentShader: 'varying float vY;\nvoid main(){ float v = clamp((vY + 200.0) / 1000.0, 0.0, 0.99999); vec2 e = fract(v * vec2(1.0, 255.0)); e.x -= e.y / 255.0; gl_FragColor = vec4(e, 0.0, 1.0); }'
+    })
+  };
+  R.U.uRmhT.value = R.hf.rt.texture;
+}
+// 반드시 rmrScan() 직후(R.hideDist 가 최신일 때)에 호출. 카메라가 70m 이상 움직였거나 10초가 지나면 다시 찍는다.
+function rmhUpdate(now) {
+  const R = RMR, U = R.U;
+  if (R.hfErr) { U.uRmhOn.value = 0; return; }
+  try {
+    if (!R.hf) rmhAlloc();
+    const H = R.hf;
+    if (U.uRmhOn.value > 0.5 && Math.hypot(camera.position.x - H.cx, camera.position.z - H.cz) < 70 && now - H.t < 10000) return;
+    H.cx = Math.round(camera.position.x / H.tx) * H.tx; H.cz = Math.round(camera.position.z / H.tx) * H.tx;   // 텍셀 격자에 스냅(흔들림 방지)
+    H.cam.position.set(H.cx, 900, H.cz); H.cam.lookAt(H.cx, 0, H.cz); H.cam.updateMatrixWorld(true);
+    const prevRT = renderer.getRenderTarget(), bg = scene.background, ov = scene.overrideMaterial, sa = renderer.shadowMap.autoUpdate, sn = renderer.shadowMap.needsUpdate, xr = renderer.xr.enabled;
+    const cc = R._cc2 || (R._cc2 = new THREE.Color()); renderer.getClearColor(cc); const ca = renderer.getClearAlpha();
+    const tmp = []; for (const o of R.hideDist) if (o.visible) { o.visible = false; tmp.push(o); }
+    renderer.shadowMap.autoUpdate = false; renderer.shadowMap.needsUpdate = false; renderer.xr.enabled = false;
+    try {
+      scene.background = null; scene.overrideMaterial = H.mat; renderer.setClearColor(0x000000, 1);
+      renderer.setRenderTarget(H.rt); renderer.clear(true, true, true); renderer.render(scene, H.cam);
+    } finally {
+      for (const o of tmp) o.visible = true;
+      scene.overrideMaterial = ov; scene.background = bg; renderer.setClearColor(cc, ca); renderer.setRenderTarget(prevRT);
+      renderer.shadowMap.autoUpdate = sa; renderer.shadowMap.needsUpdate = sn; renderer.xr.enabled = xr;
+    }
+    U.uRmhC.value.set(H.cx, H.cz, H.E, H.tx); U.uRmhOn.value = 1; H.t = now;
+  } catch (e) { R.hfErr = 1; U.uRmhOn.value = 0; console.warn('[RMH]', e); }
+}
 function rmrUpdate() {
   const R = RMR, U = R.U;
   if (!R.enabled) { U.uRmrP.value.x = 0; return; }
@@ -3517,6 +3559,7 @@ function rmrUpdate() {
       if (R.cur >= 0 && !dirty && camera.position.distanceTo(R.curPos) < 10 && now - R.curT < 2500) return;   // 정지 중엔 재촬영 생략
       R.key = wm; R.cap = R.cur < 0 ? 0 : 1 - R.cur;   // 지금 읽는 슬롯의 반대편에 촬영(읽는 텍스처에 쓰는 피드백 루프 방지)
       R.capPos.copy(camera.position); rmrScan();
+      rmhUpdate(now);   // [v56] 레이트레이스용 높이맵
     }
     R.cc.position.copy(R.capPos); R.cc.updateMatrixWorld(true);
     rmrCaptureFace(R.slots[R.cap], R.face);
@@ -3548,6 +3591,12 @@ uniform vec4 uRmrP;
 uniform vec4 uRmrQ;
 uniform vec3 uRmrHz;
 uniform vec3 uRmrZen;
+precision highp sampler2D;
+uniform sampler2D uRmhT;
+uniform vec4 uRmhC;
+uniform float uRmhOn;
+#define RMH_STEPS ${mob ? 36 : 56}
+#define RMH_GROW ${mob ? '1.12' : '1.09'}
 #define RMR_STEPS ${mob ? 20 : 28}
 #define RMR_GROW ${mob ? '1.20' : '1.14'}
 ${gl2 ? '#define RMR_LOD(s, d, l) textureLod(s, d, l)' : '#define RMR_LOD(s, d, l) textureCube(s, d, l)'}
@@ -3559,9 +3608,9 @@ float rmrDecode(samplerCube sd, vec3 d){ return dot(RMR_LOD(sd, d, 0.0).rgb, vec
 // 거리 큐브(실제 메시 깊이)와 광선 점의 거리 차로 '표면 앞 → 표면 뒤' 전환을 찾고, 이분 탐색으로 정확한 교차점을 구한다.
 // 방향 조회 전용(시차 없음): 큐브가 그 방향에서 '하늘'을 본 경우에만 큐브 색을 쓴다. 건물이 보이던 방향은 카메라 기준 상이라
 // 먼 유리에서 본 반사와 달라 '있을 수 없는 건물'이 되므로, 하늘 그라데이션으로 대체한다.
+// [v57] 먼 유리/교차 실패 광선: 프로브가 그 방향에서 실제로 렌더한 색(건물·창문·거리·하늘)을 그대로 쓴다. 예전처럼 '건물이 보이면 하늘 그라데이션으로 대체'하지 않는다
+//       → 멀리 있는 창문이 균일한 파란색(파란 반짝임/파란 콘크리트)이 되던 원인 제거. 밉 레벨(lod)은 화면 발자국에서 오므로 멀수록 평균으로 수렴(반짝임 없음).
 vec3 rmrSkyDir(samplerCube sc, samplerCube sd, vec3 R, float lod){
-  vec3 f = rmrFallback(R);
-  if (rmrDecode(sd, R) < uRmrP.y * 0.998) return f;
   return RMR_LOD(sc, R, lod).rgb;
 }
 float rmrBl(){ return smoothstep(0.0, 1.0, uRmrP.w); }
@@ -3591,6 +3640,50 @@ vec4 rmrTrace(samplerCube sc, samplerCube sd, vec3 P, vec3 N, vec3 R, float lod)
   }
   return vec4(rmrSkyDir(sc, sd, R, lod + 0.5), 0.0);   // 교차 없음: 프로브가 보는 하늘·원경
 }
+// ---- [v56] 높이맵 레이트레이스 -------------------------------------------------------------------------------------
+// 탑다운 높이맵(건물·지면의 실제 최고 높이)에서 반사 광선을 직접 전진시킨다. 건물은 수직 기둥이므로 교차 위치가 정확하다(시차 보정 근사 없음).
+// 좌표계: xz = 높이맵 중심 기준 상대(m), y = 월드 높이(m).
+float rmhH(vec2 q){
+  vec2 uv = vec2(q.x, -q.y) / (2.0 * uRmhC.z) + 0.5;
+  if (uv.x < 0.0 || uv.x > 1.0 || uv.y < 0.0 || uv.y > 1.0) return -1.0e4;
+  ${gl2 ? 'vec4 t = textureLod(uRmhT, uv, 0.0);' : 'vec4 t = texture2D(uRmhT, uv);'}
+  return (t.r + t.g / 255.0) * 1000.0 - 200.0;
+}
+// O = 광선 시작점, R = 방향. 반환 xyz = 교차점, w = 1(맞음)/0(안 맞음)
+vec4 rmhTrace(vec3 O, vec3 R){
+  float tx = uRmhC.w, tMax = uRmrP.z;
+  float t = tx * 0.6, st = tx * 0.9, tp = 0.0;
+  for (int i = 0; i < RMH_STEPS; i++) {
+    vec3 Q = O + R * t;
+    if (R.y > 0.0 && Q.y > 760.0) break;
+    bool ins = Q.y < rmhH(Q.xz);
+    float hi = t;
+    if (!ins && (t - tp) > 10.0) {   // 큰 걸음에서 얇은 건물을 건너뛰지 않도록 중간점도 검사
+      float tm = 0.5 * (tp + t); vec3 Qm = O + R * tm;
+      if (Qm.y < rmhH(Qm.xz)) { ins = true; hi = tm; }
+    }
+    if (ins) {
+      float lo = tp;
+      for (int k = 0; k < 7; k++) {
+        float mid = 0.5 * (lo + hi); vec3 Qk = O + R * mid;
+        if (Qk.y < rmhH(Qk.xz)) hi = mid; else lo = mid;
+      }
+      return vec4(O + R * hi, 1.0);
+    }
+    tp = t; t += st; st *= RMH_GROW;
+    if (t > tMax) break;
+  }
+  return vec4(0.0);
+}
+// 교차점 색: 프로브(큐브)에서 그 점이 실제로 보일 때(큐브 거리 == 점까지 거리)만 큐브 색을 읽는다. 가려진 면은 안개색 톤.
+vec3 rmhHitCol(samplerCube sc, samplerCube sd, vec3 C, vec3 H, float lod){
+  vec3 d = H - C; float dh = max(length(d), 0.01); d /= dh;
+  float ds = rmrDecode(sd, d);
+  vec3 c = RMR_LOD(sc, d, lod).rgb;
+  if (ds < uRmrP.y * 0.998 && abs(ds - dh) < 0.06 * dh + 2.5) return c;
+  // 프로브 시점에서 가려진 면(건물의 뒷면·측면): 가짜 색을 만들지 않고 프로브가 그 방향에서 실제로 렌더한 색을 쓰되, 빛을 못 받는 면이므로 어둡게 눌러 준다
+  return c * 0.72;
+}
 // 유리 한 픽셀의 반사색. cdist = 카메라~유리 거리, w = 픽셀 발자국(m).
 vec3 rmrGlassReflect(vec3 P, vec3 N, vec3 R, float cdist, float w, bool mirror){
   if (uRmrP.x < 0.5) return rmrFallback(R);
@@ -3600,8 +3693,18 @@ vec3 rmrGlassReflect(vec3 P, vec3 N, vec3 R, float cdist, float w, bool mirror){
   if (two) far = mix(rmrSkyDir(uRmrColB, uRmrDstB, R, 0.5 + lodF), far, bl);
   float k = mirror ? 1.0 - smoothstep(230.0, 330.0, cdist) : 0.0;
   if (k < 0.01) return far;
-  vec3 hit = rmrTrace(uRmrCol, uRmrDst, P, N, R, lodF).rgb;
-  if (two) hit = mix(rmrTrace(uRmrColB, uRmrDstB, P + (uRmrC - uRmrCB), N, R, lodF).rgb, hit, bl);   // 교체 중에만 이중 추적
+  vec3 hit;
+  if (uRmhOn > 0.5) {   // [v56] 높이맵 레이트레이스(가까운 유리). 못 맞추면 큐브 하늘/원경
+    vec3 sh = vec3(uRmrC.x - uRmhC.x, uRmrC.y, uRmrC.z - uRmhC.y);
+    vec4 h = rmhTrace(P + sh + N * (uRmhC.w * 1.5), R);
+    if (h.w > 0.5) {
+      hit = rmhHitCol(uRmrCol, uRmrDst, sh, h.xyz, lodF);
+      if (two) hit = mix(rmhHitCol(uRmrColB, uRmrDstB, vec3(uRmrCB.x - uRmhC.x, uRmrCB.y, uRmrCB.z - uRmhC.y), h.xyz, lodF), hit, bl);
+    } else hit = far;
+  } else {
+    hit = rmrTrace(uRmrCol, uRmrDst, P, N, R, lodF).rgb;
+    if (two) hit = mix(rmrTrace(uRmrColB, uRmrDstB, P + (uRmrC - uRmrCB), N, R, lodF).rgb, hit, bl);   // 교체 중에만 이중 추적
+  }
   return mix(far, hit, k);
 }
 #endif
